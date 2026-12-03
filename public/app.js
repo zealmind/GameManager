@@ -469,7 +469,7 @@ function withDuprId(label, player) {
 function getPlayerDisplayName(player, nickNameMap, showNickNames, statusMap) {
     const label = getPlayerLabel(player, nickNameMap, showNickNames);
     const escapedLabel = escapeHtml(label);
-    if (player.gamesPlayed >= player.targetGames) {
+    if (player.targetGames > 0 && player.gamesPlayed >= player.targetGames) {
         return `<span class="fulfilled-indicator"></span>${escapedLabel}`;
     }
     return escapedLabel;
@@ -479,7 +479,7 @@ function getPlayerDisplayName(player, nickNameMap, showNickNames, statusMap) {
 function getPlayerListDisplayName(player, nickNameMap, showNickNames) {
     const label = withDuprId(getPlayerLabel(player, nickNameMap, showNickNames), player);
     const escapedLabel = escapeHtml(label);
-    if (player.gamesPlayed >= player.targetGames) {
+    if (player.targetGames > 0 && player.gamesPlayed >= player.targetGames) {
         return `<span class="fulfilled-indicator"></span>${escapedLabel}`;
     }
     return escapedLabel;
@@ -490,7 +490,7 @@ function getGamePlayerDisplayName(playerId, status, nickNameMap) {
     if (!player) return escapeHtml(playerId.slice(0, 8));
     const label = getPlayerLabel(player, nickNameMap, true);
     const escapedLabel = escapeHtml(label);
-    if (player.gamesPlayed >= player.targetGames) {
+    if (player.targetGames > 0 && player.gamesPlayed >= player.targetGames) {
         return `<span class="fulfilled-indicator"></span>${escapedLabel}`;
     }
     return escapedLabel;
@@ -504,7 +504,12 @@ function isSinglesEvent(eventOrStatus) {
     return (eventOrStatus?.format || 'ROTATING_DOUBLES') === 'SINGLES_ROUND_ROBIN';
 }
 
+function isKocEvent(eventOrStatus) {
+    return (eventOrStatus?.format || 'ROTATING_DOUBLES') === 'KING_OF_COURTS';
+}
+
 function getEventFormatLabel(eventOrStatus) {
+    if (isKocEvent(eventOrStatus)) return 'King of the Courts';
     if (isFixedPartnerEvent(eventOrStatus)) return 'Fixed partners';
     if (isSinglesEvent(eventOrStatus)) return 'Singles';
     return 'Rotating';
@@ -1248,7 +1253,7 @@ async function loadEventsList() {
                 ${endedOverlay}
                 <div style="flex:1">
                     <div class="list-item-title">${escapeHtml(e.name)}${isShared ? ' <span class="shared-badge">Shared</span>' : ''} <span class="event-status-badge event-status-badge-${lifecycle}">${statusLabel}</span></div>
-                    <div class="list-item-meta">${createdLabel ? `Created ${createdLabel} | ` : ''}${getEventFormatLabel(e)} | ${e.totalGamesToPlay} games | ${e.courts || 0} courts</div>
+                    <div class="list-item-meta">${createdLabel ? `Created ${createdLabel} | ` : ''}${getEventFormatLabel(e)}${isKocEvent(e) ? '' : ` | ${e.totalGamesToPlay} games`} | ${e.courts || 0} courts</div>
                 </div>
                 <div class="list-item-actions">${actionHtml}</div>
             </div>
@@ -1282,6 +1287,8 @@ async function loadEventsList() {
                     totalGamesToPlay: parseInt(btn.dataset.eventGames, 10) || 1,
                     format: btn.dataset.eventFormat || 'ROTATING_DOUBLES',
                     ownerId: btn.dataset.eventOwner || '',
+                    startedAt: allEvents.find(x => x.id === btn.dataset.eventId)?.startedAt,
+                    koc: allEvents.find(x => x.id === btn.dataset.eventId)?.koc,
                 }, { onSaved: () => loadEventsList() });
             });
         });
@@ -1344,15 +1351,21 @@ function openCreateEventModal() {
                         <option value="ROTATING_DOUBLES">Rotating Doubles</option>
                         <option value="FIXED_PARTNER_DOUBLES">Fixed Partner Doubles</option>
                         <option value="SINGLES_ROUND_ROBIN">Singles Round Robin</option>
+                        <option value="KING_OF_COURTS">King of the Courts (Doubles)</option>
                     </select>
                 </div>
-                <div class="form-group">
+                <div class="form-group" id="games-per-group">
                     <label id="games-per-label">Allowed number of Games per player</label>
                     <input type="number" name="totalGamesToPlay" required min="1" value="6">
                 </div>
                 <div class="form-group">
                     <label>Number of Courts</label>
-                    <input type="number" name="numCourts" required min="1" value="2">
+                    <input type="number" name="numCourts" id="create-num-courts" required min="1" value="2">
+                </div>
+                <div class="form-group hidden" id="koc-crown-group">
+                    <label>Crown points start from round #</label>
+                    <input type="number" name="crownStartRound" min="1" value="1">
+                    <div class="form-hint">Wait-area settings are recommended from the player count. You review them before starting the event.</div>
                 </div>
                 <button type="submit" class="btn btn-primary">Create Event</button>
             </form>
@@ -1363,14 +1376,21 @@ function openCreateEventModal() {
     overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
     const formatSelect = document.getElementById('event-format-select');
     const gamesPerLabel = document.getElementById('games-per-label');
-    formatSelect.addEventListener('change', () => {
-        gamesPerLabel.textContent = formatSelect.value === 'FIXED_PARTNER_DOUBLES'
-            ? 'Allowed number of Games per team'
-            : 'Allowed number of Games per player';
-    });
-    gamesPerLabel.textContent = formatSelect.value === 'FIXED_PARTNER_DOUBLES'
-        ? 'Allowed number of Games per team'
-        : 'Allowed number of Games per player';
+    const gamesPerGroup = document.getElementById('games-per-group');
+    const gamesInput = gamesPerGroup.querySelector('input');
+    const courtsInput = document.getElementById('create-num-courts');
+    const crownGroup = document.getElementById('koc-crown-group');
+    const syncFormatFields = () => {
+        const koc = formatSelect.value === 'KING_OF_COURTS';
+        gamesPerLabel.textContent = gamesPerPlayerLabel(formatSelect.value);
+        gamesPerGroup.classList.toggle('hidden', koc);
+        gamesInput.required = !koc;
+        crownGroup.classList.toggle('hidden', !koc);
+        courtsInput.min = koc ? '3' : '1';
+        if (koc && (parseInt(courtsInput.value, 10) || 0) < 3) courtsInput.value = '3';
+    };
+    formatSelect.addEventListener('change', syncFormatFields);
+    syncFormatFields();
 
     document.getElementById('create-event-form').addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -1379,12 +1399,23 @@ function openCreateEventModal() {
         const totalGamesToPlay = parseInt(fd.get('totalGamesToPlay'));
         const numCourts = parseInt(fd.get('numCourts'));
         const format = fd.get('format') || 'ROTATING_DOUBLES';
+        const isKoc = format === 'KING_OF_COURTS';
+        const crownStartRound = parseInt(fd.get('crownStartRound'), 10);
 
         if (!name) {
             showToast('Event Name is required');
             return;
         }
-        if (!totalGamesToPlay || totalGamesToPlay < 1) {
+        if (isKoc) {
+            if (!numCourts || numCourts < 3) {
+                showToast('King of the Courts needs at least 3 courts');
+                return;
+            }
+            if (!crownStartRound || crownStartRound < 1) {
+                showToast('Crown points start round must be at least 1');
+                return;
+            }
+        } else if (!totalGamesToPlay || totalGamesToPlay < 1) {
             showToast(format === 'FIXED_PARTNER_DOUBLES'
                 ? 'Allowed Games per Team must be at least 1'
                 : 'Allowed Games per Player must be at least 1');
@@ -1398,12 +1429,9 @@ function openCreateEventModal() {
         try {
             await api(`${API_BASE}/events`, {
                 method: 'POST',
-                body: JSON.stringify({
-                    name,
-                    totalGamesToPlay,
-                    numCourts,
-                    format
-                })
+                body: JSON.stringify(isKoc
+                    ? { name, numCourts, format, kocSettings: { crownStartRound } }
+                    : { name, totalGamesToPlay, numCourts, format })
             });
             overlay.remove();
             loadEventsList();
@@ -1415,6 +1443,7 @@ function openCreateEventModal() {
 }
 
 function gamesPerPlayerLabel(format) {
+    if (format === 'KING_OF_COURTS') return 'No game limit per player';
     return format === 'FIXED_PARTNER_DOUBLES'
         ? 'Allowed number of Games per team'
         : 'Allowed number of Games per player';
@@ -1428,6 +1457,10 @@ function canEditEventSettings(event, status) {
 }
 
 function openEditEventSettingsModal(event, { onSaved } = {}) {
+    if (isKocEvent(event)) {
+        openEditKocEventModal(event, { onSaved });
+        return;
+    }
     const isOwner = !!(currentUser && event.ownerId === currentUser.id);
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay active';
@@ -1500,6 +1533,76 @@ function openEditEventSettingsModal(event, { onSaved } = {}) {
                 method: 'PATCH',
                 body: JSON.stringify(body)
             });
+            overlay.remove();
+            showToast('Event updated');
+            if (onSaved) onSaved();
+        } catch (err) {
+            restore();
+            showToast(err.message);
+        }
+    });
+}
+
+/** King of the Courts: name, courts (before start only) and crown points start round. */
+function openEditKocEventModal(event, { onSaved } = {}) {
+    const isOwner = !!(currentUser && event.ownerId === currentUser.id);
+    const started = !!event.startedAt;
+    const crown = event.koc?.settings?.crownStartRound || 1;
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay active';
+    overlay.innerHTML = `
+        <div class="modal">
+            <div class="modal-header">
+                <div class="modal-title">Edit Event</div>
+                <button class="modal-close">&times;</button>
+            </div>
+            <form id="edit-koc-event-form">
+                ${isOwner ? `
+                <div class="form-group">
+                    <label>Event Name</label>
+                    <input type="text" name="name" required value="${escapeHtml(event.name || '')}">
+                </div>` : ''}
+                <div class="form-group">
+                    <label>Event Format</label>
+                    <input type="text" value="King of the Courts" disabled>
+                </div>
+                <div class="form-group">
+                    <label>Number of Courts${started ? ' (fixed after start)' : ''}</label>
+                    <input type="number" name="numCourts" min="3" value="${event.courts || 3}" ${started ? 'disabled' : 'required'}>
+                </div>
+                <div class="form-group">
+                    <label>Crown points start from round #</label>
+                    <input type="number" name="crownStartRound" min="1" required value="${crown}">
+                </div>
+                ${!started ? '<div class="form-hint mb-2">Wait-area settings are reviewed on the event page before starting.</div>' : ''}
+                <button type="submit" class="btn btn-primary">Save</button>
+            </form>
+        </div>
+    `;
+    document.body.appendChild(overlay);
+    overlay.querySelector('.modal-close').addEventListener('click', () => overlay.remove());
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    overlay.querySelector('form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const body = {};
+        if (isOwner) {
+            const name = (fd.get('name') || '').trim();
+            if (!name) { showToast('Event Name is required'); return; }
+            body.name = name;
+        }
+        if (!started) {
+            const numCourts = parseInt(fd.get('numCourts'), 10);
+            if (!numCourts || numCourts < 3) { showToast('King of the Courts needs at least 3 courts'); return; }
+            body.numCourts = numCourts;
+        }
+        const crownStartRound = parseInt(fd.get('crownStartRound'), 10);
+        if (!crownStartRound || crownStartRound < 1) { showToast('Crown points start round must be at least 1'); return; }
+        body.kocSettings = { crownStartRound };
+        const submitBtn = overlay.querySelector('button[type="submit"]');
+        const restore = setButtonLoading(submitBtn, 'Saving...');
+        try {
+            await api(`${API_BASE}/events/${event.id}`, { method: 'PATCH', body: JSON.stringify(body) });
             overlay.remove();
             showToast('Event updated');
             if (onSaved) onSaved();
@@ -1670,6 +1773,7 @@ async function loadEventDetail(eventId, fromShare = false, options = {}) {
             teams: status.teams || [],
             startedAt: status.startedAt,
             endedAt: status.endedAt,
+            koc: status.koc,
         };
 
         const container = document.getElementById('event-detail');
@@ -1691,15 +1795,19 @@ async function loadEventDetail(eventId, fromShare = false, options = {}) {
             let phaseText = 'Registration';
             if (status.isStarted && !status.isEnded) phaseText = 'In Progress';
             else if (status.isEnded) phaseText = 'Ended';
-            const gamesLabel = isFixedPartnerEvent(event)
-                ? `${event.totalGamesToPlay} games/team`
-                : `${event.totalGamesToPlay} games/player`;
+            const gamesLabel = isKocEvent(event)
+                ? `Round ${status.koc?.round || 0} · crown from round ${status.koc?.settings?.crownStartRound || 1}`
+                : isFixedPartnerEvent(event)
+                    ? `${event.totalGamesToPlay} games/team`
+                    : `${event.totalGamesToPlay} games/player`;
             statusEl.textContent = `${phaseText} · ${getEventFormatLabel(event)} · ${gamesLabel} · ${event.courts || 0} courts`;
         }
 
         let phaseHtml = '';
         if (!status.isStarted) {
-            phaseHtml = renderRegistrationPhase(event, status);
+            phaseHtml = isKocEvent(event)
+                ? renderKocRegistrationPhase(event, status)
+                : renderRegistrationPhase(event, status);
         } else {
             phaseHtml = renderGamePhase(event, status, activeGames, completedGames, fromShare);
         }
@@ -1744,6 +1852,7 @@ async function loadEventDetail(eventId, fromShare = false, options = {}) {
         }
 
         bindEventDetailActions(eventId, event, status);
+        if (isKocEvent(event)) bindKocActions(eventId, event, status);
         bindCollapsibleSections(eventId, status);
         bindPlayedWithExpand(event);
         bindEventDetailTabs(event, status, fromShare);
@@ -1856,13 +1965,470 @@ function renderRegistrationPhase(event, status) {
     `;
 }
 
+/* ─────────────────────────── King of the Courts ─────────────────────────── */
+
+/** Round 1 manual adjustment: first tapped player id (survives poll re-renders). */
+let kocSwapSelection = null;
+
+const KOC_SETTING_DEFS = [
+    { key: 'courtDemotionWait', label: 'Court demotion', hint: 'Losers moving down a court sit one game first' },
+    { key: 'topWinnerWait', label: 'Top court winner', hint: 'Top court winners sit one game, then return to court 1' },
+    { key: 'bottomLoserWait', label: 'Bottom court loser', hint: 'Bottom court losers sit one game' },
+    { key: 'demoteToBottomWait', label: 'Demote to bottom court', hint: 'Losers dropping to the bottom court also sit one game' },
+];
+
+function kocWaitLabel(value) {
+    return value ? 'Wait' : 'No wait';
+}
+
+function kocSettingsSummary(settings) {
+    return KOC_SETTING_DEFS.map(d => `${d.label}: ${kocWaitLabel(settings[d.key])}`).join(' · ');
+}
+
+function kocSameWaits(a, b) {
+    return !!a && !!b && KOC_SETTING_DEFS.every(d => !!a[d.key] === !!b[d.key]);
+}
+
+function kocCourtLabel(courtId, courts) {
+    if (courtId === 1) return 'Court 1 · Top';
+    if (courtId === courts) return `Court ${courtId} · Bottom`;
+    return `Court ${courtId}`;
+}
+
+function renderKocSetupPanel(event, status) {
+    const koc = status.koc;
+    if (!koc) return '';
+    const s = koc.settings;
+    const players = (status.players || []).length;
+    const courts = event.courts || 3;
+    const demoteLocked = !s.courtDemotionWait || !s.bottomLoserWait;
+
+    let messageHtml = '';
+    if (koc.playerCount.ok) {
+        const extra = koc.playerCount.extras;
+        messageHtml = `<div class="koc-msg koc-msg-ok">Ready: ${players} players fill ${courts} courts and ${koc.seats - courts * 4} wait seats.${extra ? ` ${extra} extra player${extra > 1 ? 's' : ''} queue at the bottom court.` : ''}</div>`;
+    } else {
+        const tips = [];
+        if (players < koc.seats) {
+            tips.push(`Recommended player count for these settings: <b>${koc.seats}</b> (add ${koc.seats - players}).`);
+        } else if (players > koc.seats && !s.bottomLoserWait) {
+            tips.push(`Recommended player count for these settings: <b>exactly ${koc.seats}</b> (remove ${players - koc.seats}), or set Bottom court loser to Wait so extra players queue.`);
+        }
+        if (koc.recommended && !kocSameWaits(koc.recommended, s)) {
+            tips.push(`Recommended settings for ${players} players: ${escapeHtml(kocSettingsSummary(koc.recommended))}.`);
+        } else if (!koc.recommended) {
+            tips.push(`${players} players is too few for ${courts} courts. Add players (at least ${courts * 4 + 2}, or exactly ${courts * 4} with no waits).`);
+        }
+        messageHtml = `<div class="koc-msg koc-msg-warn">${escapeHtml(koc.playerCount.error || 'Player count does not match the settings')}<div class="koc-msg-tips">${tips.map(t => `<div>${t}</div>`).join('')}</div></div>`;
+    }
+
+    const settingRows = KOC_SETTING_DEFS.map(d => {
+        const locked = d.key === 'demoteToBottomWait' && demoteLocked;
+        const value = !!s[d.key];
+        return `
+            <div class="koc-setting-row${locked ? ' is-locked' : ''}">
+                <div class="koc-setting-text">
+                    <div class="koc-setting-label">${d.label}</div>
+                    <div class="koc-setting-hint">${locked ? 'No wait (implied by the settings above)' : d.hint}</div>
+                </div>
+                <div class="koc-toggle" role="group" aria-label="${d.label}">
+                    <button type="button" class="koc-setting-btn${value ? ' is-on' : ''}" data-key="${d.key}" data-value="true" ${locked ? 'disabled' : ''} aria-pressed="${value}">Wait</button>
+                    <button type="button" class="koc-setting-btn${!value ? ' is-on' : ''}" data-key="${d.key}" data-value="false" ${locked ? 'disabled' : ''} aria-pressed="${!value}">No wait</button>
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    const seatLines = Array.from({ length: courts }, (_, i) => i + 1).map(c => {
+        const seats = koc.waitSeats[c] || 0;
+        const queue = c === courts && koc.playerCount.extras ? ` + ${koc.playerCount.extras} queued` : '';
+        return `<div class="koc-seat-line"><span>${kocCourtLabel(c, courts)}</span><span>4 playing · ${seats} waiting${queue}</span></div>`;
+    }).join('');
+
+    const usingRecommended = koc.autoSettings && koc.recommended && kocSameWaits(koc.recommended, s);
+    return `
+        <div class="card koc-setup">
+            <div class="flex justify-between items-center mb-2">
+                <div class="card-title" style="font-size:16px;">Ladder setup</div>
+                <span class="koc-mode-pill ${usingRecommended ? 'is-auto' : 'is-custom'}">${usingRecommended ? 'Recommended' : 'Custom'}</span>
+            </div>
+            <div class="status-bar">
+                <div class="status-chip"><div class="status-value">${players}</div><div class="status-label">Players</div></div>
+                <div class="status-chip"><div class="status-value">${koc.seats}</div><div class="status-label">Seats needed</div></div>
+                <div class="status-chip"><div class="status-value">${courts}</div><div class="status-label">Courts</div></div>
+            </div>
+            ${messageHtml}
+            <div class="koc-settings">${settingRows}</div>
+            <div class="koc-setting-row">
+                <div class="koc-setting-text">
+                    <div class="koc-setting-label">Crown points from round #</div>
+                    <div class="koc-setting-hint">Top court wins from this round on earn a crown point</div>
+                </div>
+                <input type="number" min="1" class="koc-crown-input" id="koc-crown-input" value="${s.crownStartRound}">
+            </div>
+            <div class="koc-seats">${seatLines}</div>
+            ${!usingRecommended && koc.recommended ? '<button type="button" class="btn btn-secondary btn-sm mt-2" id="koc-use-recommended">Use recommended settings</button>' : ''}
+        </div>
+    `;
+}
+
+function renderKocRegistrationPhase(event, status) {
+    const canStart = !!status.koc?.playerCount?.ok;
+    const listHtml = status.players.length ? sortPlayersByNickName(status.players, buildNickNameMap(status.players)).map(p => `
+        <div class="player-row">
+            <div class="player-info">
+                <div class="player-name">${escapeHtml(p.name)}</div>
+            </div>
+            <button class="btn btn-danger btn-sm unregister-btn" data-player-id="${p.id}">Unregister</button>
+        </div>
+    `).join('') : '<div class="text-muted">No players registered yet</div>';
+
+    return `
+        ${renderKocSetupPanel(event, status)}
+        <div class="card">
+            <div class="flex justify-between items-center mb-2">
+                <div class="card-title" style="font-size:16px;">Players (${status.players.length})</div>
+                <button class="btn btn-primary btn-sm" id="add-players-btn">+ Add Players</button>
+            </div>
+            <div id="players-list">${listHtml}</div>
+        </div>
+        <button class="btn btn-success" id="start-event-btn" ${!canStart ? 'disabled style="opacity:0.6;"' : ''}>Start Event</button>
+        ${!canStart ? '<div class="text-center text-muted mt-2">Fix the player count or settings in Ladder setup to start</div>' : '<div class="text-center text-muted mt-2">Players and courts cannot change after the event starts</div>'}
+    `;
+}
+
+function kocPlayerChip(playerId, status, nickMap, { swappable = false, prefix = '' } = {}) {
+    const label = `${prefix}${getGamePlayerDisplayName(playerId, status, nickMap)}`;
+    if (!swappable) return `<span class="koc-player-chip">${label}</span>`;
+    const selected = kocSwapSelection === playerId ? ' is-selected' : '';
+    return `<button type="button" class="koc-player koc-player-chip${selected}" data-player-id="${playerId}">${label}</button>`;
+}
+
+function kocCourtNames(ids, status, nickMap, swappable) {
+    return ids.map(id => swappable
+        ? kocPlayerChip(id, status, nickMap, { swappable: true })
+        : getGamePlayerDisplayName(id, status, nickMap));
+}
+
+/**
+ * Win/lose control that sits on the net: one icon per side.
+ * Unpicked = faint thumbs-up; winner = green thumbs-up; loser = red thumbs-down.
+ * CSS swaps the icon from the is-winner / is-loser classes, so a tap can update it instantly.
+ */
+function renderKocNetResult(game, { correction = false } = {}) {
+    const w = game.winnerTeam;
+    const btn = (team) => {
+        const cls = w === team ? ' is-winner' : (w ? ' is-loser' : '');
+        const label = w === team ? `Team ${team} won` : (w ? `Team ${team} lost, tap to make them the winner` : `Mark Team ${team} as winner`);
+        return `<button type="button" class="koc-win-btn${cls}" data-game-id="${game.id}" data-team="${team}" data-correction="${correction ? '1' : ''}" aria-pressed="${w === team}" title="${label}" aria-label="${label}">
+            <span class="koc-thumb koc-thumb-up">${THUMB_UP_SVG}</span>
+            <span class="koc-thumb koc-thumb-down">${THUMB_DOWN_SVG}</span>
+        </button>`;
+    };
+    return `<div class="koc-win-row">${btn(1)}${btn(2)}</div>`;
+}
+
+function renderKocField(status) {
+    const koc = status.koc;
+    if (!koc) return '';
+    const courts = status.numCourts || 3;
+    const nickMap = buildNickNameMap(status.players);
+    const phase = koc.phase;
+    const round = koc.round || 0;
+    const active = (status.games || []).filter(g => !g.completed);
+    const lastRound = (status.gameHistory || []).filter(g => g.roundNumber === round);
+    const swappable = phase === 'ALLOTTED' && round === 1;
+    if (!swappable) kocSwapSelection = null;
+    const allWinners = active.length > 0 && active.every(g => g.winnerTeam);
+
+    let controls = '';
+    let hint = '';
+    if (phase === 'IDLE') {
+        controls = `<button type="button" class="btn btn-primary btn-sm" id="koc-allot-btn">Allot Round ${round + 1}</button>`;
+        hint = round === 0
+            ? 'Allot round 1 to place players randomly. You can then swap players before starting.'
+            : `Round ${round} finished. To fix a result, tap the 👎 on the side that actually won, before allotting the next round.`;
+    } else if (phase === 'ALLOTTED') {
+        controls = `
+            <button type="button" class="btn btn-secondary btn-sm" id="koc-cancel-btn">Cancel</button>
+            <button type="button" class="btn btn-success btn-sm" id="koc-start-btn">Start Round ${round}</button>`;
+        hint = swappable
+            ? (kocSwapSelection ? 'Now tap the player to swap with.' : 'Tap two players to swap them (courts, sides or wait areas).')
+            : 'Review the allotment, then start the round.';
+    } else {
+        const missing = active.filter(g => !g.winnerTeam).length;
+        controls = `<button type="button" class="btn btn-success btn-sm" id="koc-end-btn" ${allWinners ? '' : 'disabled'}>End Round ${round}</button>`;
+        hint = allWinners ? 'All winners picked. End the round to move players.' : `Tap 👍 next to the net on the winning side of each court (${missing} left).`;
+    }
+
+    const phaseLabel = phase === 'PLAYING' ? 'In progress' : phase === 'ALLOTTED' ? 'Allotted' : (round ? 'Finished' : 'Not started');
+    let html = `
+        <div class="koc-round-bar">
+            <div>
+                <div class="koc-round-title">Round ${round || '–'} <span class="koc-round-phase">${phaseLabel}</span></div>
+                <div class="koc-round-hint">${hint}</div>
+            </div>
+            <div class="koc-round-actions">${controls}</div>
+        </div>
+    `;
+
+    for (let c = 1; c <= courts; c++) {
+        const game = active.find(g => g.courtId === c);
+        const done = !game && phase === 'IDLE' ? lastRound.find(g => g.courtId === c) : null;
+        const shown = game || done;
+        const pill = game
+            ? (game.started ? '<span class="court-state-pill court-state-playing">In Progress</span>' : '<span class="court-state-pill court-state-allotted">Allotted</span>')
+            : (done ? `<span class="court-state-pill court-state-available">Round ${round} result</span>` : '<span class="court-state-pill court-state-available">Open</span>');
+
+        html += `<div class="court-card koc-court ${game ? (game.started ? 'is-playing' : 'is-allotted') : 'is-available'}" data-court-id="${c}">
+            <div class="court-row">
+                <div class="court-header">${c === 1 ? '👑 ' : ''}${kocCourtLabel(c, courts)}</div>
+                ${game?.started ? `<div class="court-game-number">Game #${game.gameNumber}</div>` : ''}
+                <div class="court-status">${pill}</div>
+            </div>`;
+        if (shown) {
+            const resultSource = game?.started ? game : done;
+            const centerHtml = resultSource
+                ? renderKocNetResult(resultSource, { correction: !game })
+                : '';
+            html += renderCourtMatchSurface(
+                kocCourtNames(shown.players.team1, status, nickMap, swappable),
+                kocCourtNames(shown.players.team2, status, nickMap, swappable),
+                { sideLabels: { sideA: 'Team 1', sideB: 'Team 2' }, centerHtml }
+            );
+        } else {
+            html += renderCourtMatchSurface([], [], { empty: true });
+        }
+
+        const waiting = koc.waitAreas[c] || [];
+        const seats = koc.waitSeats[c] || 0;
+        if (seats > 0 || waiting.length) {
+            const isBottom = c === courts;
+            const chips = waiting.length
+                ? waiting.map((id, i) => kocPlayerChip(id, status, nickMap, { swappable, prefix: isBottom && waiting.length > seats ? `${i + 1}. ` : '' })).join('')
+                : '<span class="text-muted">Empty</span>';
+            html += `
+                <div class="koc-wait-area">
+                    <div class="koc-wait-title">Waiting${isBottom && waiting.length > seats ? ' (queue order)' : ''} · ${seats} seat${seats === 1 ? '' : 's'}</div>
+                    <div class="koc-wait-chips">${chips}</div>
+                </div>`;
+        }
+        html += '</div>';
+    }
+    return html;
+}
+
+function kocPlayerPositions(status) {
+    const koc = status.koc;
+    const pos = new Map();
+    if (!koc) return pos;
+    for (const g of (status.games || []).filter(x => !x.completed)) {
+        for (const pid of [...g.players.team1, ...g.players.team2]) pos.set(pid, { order: g.courtId * 2, text: `Court ${g.courtId}` });
+    }
+    for (const [court, ids] of Object.entries(koc.waitAreas || {})) {
+        ids.forEach((pid, i) => pos.set(pid, { order: Number(court) * 2 + 1, text: `Waiting at court ${court}${ids.length > (koc.waitSeats[court] || 0) ? ` (#${i + 1})` : ''}` }));
+    }
+    return pos;
+}
+
+function renderKocPlayersList(status) {
+    const nickMap = buildNickNameMap(status.players);
+    const pos = kocPlayerPositions(status);
+    const standings = new Map((status.koc?.standings || []).map(s => [s.playerId, s]));
+    const players = sortPlayersByNickName(status.players, nickMap)
+        .sort((a, b) => (pos.get(a.id)?.order ?? 999) - (pos.get(b.id)?.order ?? 999));
+    if (!players.length) return '<div class="text-muted">No players</div>';
+    return players.map(p => {
+        const s = standings.get(p.id);
+        const where = pos.get(p.id)?.text || '—';
+        return `
+            <div class="player-row">
+                <div class="player-info">
+                    <div class="player-name">${getPlayerListDisplayName(p, nickMap, true)}<span class="games-played-badge">${p.gamesPlayed || 0}</span></div>
+                    <div class="player-meta">${escapeHtml(where)} · ${s?.totalWins || 0} wins · ${s?.crownPoints || 0} 👑</div>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+function kocCourtWinsText(standing, courts) {
+    const parts = [];
+    for (let c = 1; c <= courts; c++) parts.push(`C${c} ${standing.courtWins?.[c] || 0}`);
+    return parts.join(' · ');
+}
+
+function renderKocLeaderboardRow(standing, idx, playerMap, nickMap, courts) {
+    const player = playerMap.get(standing.playerId);
+    const label = player ? getPlayerDisplayName(player, nickMap, true) : escapeHtml(standing.playerId.slice(0, 8));
+    return `
+        <div class="leaderboard-row">
+            ${getLeaderboardRankBadge(idx)}
+            <div class="leaderboard-player">
+                <div class="player-name">${label}</div>
+                <div class="player-meta">Games: ${standing.gamesPlayed} | Wins ${kocCourtWinsText(standing, courts)}</div>
+            </div>
+            <div class="leaderboard-stat">${standing.crownPoints} <span class="text-muted">👑</span></div>
+            <div class="leaderboard-stat">${standing.totalWins} <span class="text-muted">wins</span></div>
+        </div>
+    `;
+}
+
+function renderKocLeaderboard(status) {
+    const standings = (status.koc?.standings || []).filter(s => s.gamesPlayed > 0);
+    if (!standings.length) return '<div class="text-muted">No players have played any games yet</div>';
+    const courts = status.numCourts || 3;
+    const nickMap = buildNickNameMap(status.players);
+    const playerMap = new Map(status.players.map(p => [p.id, p]));
+    const crownFrom = status.koc.settings.crownStartRound;
+    const rows = standings.map((s, i) => renderKocLeaderboardRow(s, i, playerMap, nickMap, courts));
+    const rest = rows.slice(3);
+    return `
+        <div class="koc-rank-note">Ranked by crown points (court 1 wins from round ${crownFrom}), then wins on court 1 → ${courts} from round ${crownFrom}, then total wins.</div>
+        <div class="leaderboard">
+            <div class="leaderboard-top">${rows.slice(0, 3).join('')}</div>
+            ${rest.length ? `
+            <div class="leaderboard-rest">${rest.join('')}</div>
+            <button type="button" class="leaderboard-expand-btn" data-rest-count="${rest.length}" aria-expanded="false">
+                Show all ${rest.length} more &#9662;
+            </button>` : ''}
+        </div>
+    `;
+}
+
+function renderKocCompletedGameCard(g, status, nickMap, resultBadge) {
+    const names = (ids) => ids.map(id => getGamePlayerDisplayName(id, status, nickMap)).join(', ');
+    const won = (team) => g.winnerTeam === team ? ' koc-team-won' : '';
+    return `
+        <div class="game-card completed-game-card" data-game-id="${g.id}">
+            <div class="game-teams">
+                <div class="game-team${won(1)}">${g.winnerTeam === 1 ? '🏆 ' : ''}Team 1: ${names(g.players.team1)}</div>
+                <div class="game-team${won(2)}">${g.winnerTeam === 2 ? '🏆 ' : ''}Team 2: ${names(g.players.team2)}</div>
+                <div class="game-status status-completed">Round ${g.roundNumber || '?'} · Game #${g.gameNumber}</div>
+                <div class="game-meta">
+                    court ${g.courtId}${g.startedAt ? ` | Start: ${new Date(g.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+                    ${g.startedAt && g.completedAt ? ` | Duration: ${formatDuration(new Date(g.completedAt).getTime() - new Date(g.startedAt).getTime())}` : ''}
+                </div>
+            </div>
+            <div class="game-score-side"><div class="game-score-stack">${resultBadge}</div></div>
+        </div>
+    `;
+}
+
+/** Bind setup panel and round controls. Viewers get no handlers. */
+function bindKocActions(eventId, event, status) {
+    if (accessMode === 'viewer') return;
+    const container = document.getElementById('event-detail');
+    if (!container) return;
+
+    const run = async (btn, label, request, successMsg) => {
+        const restore = btn ? setButtonLoading(btn, label) : () => {};
+        const endFlight = beginActionFlight();
+        try {
+            await request();
+            if (successMsg) showToast(successMsg);
+            loadEventDetail(eventId);
+        } catch (err) {
+            restore();
+            showToast(err.message);
+        } finally {
+            endFlight();
+        }
+    };
+    const patchSettings = (kocSettings) => api(`${API_BASE}/events/${eventId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ kocSettings }),
+    });
+    const post = (path, body) => api(`${API_BASE}/events/${eventId}/koc/${path}`, {
+        method: 'POST',
+        ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+
+    // Setup panel (before start)
+    container.querySelectorAll('.koc-setting-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            if (btn.classList.contains('is-on')) return;
+            run(btn, '', () => patchSettings({ [btn.dataset.key]: btn.dataset.value === 'true' }));
+        });
+    });
+    document.getElementById('koc-use-recommended')?.addEventListener('click', (e) => {
+        run(e.currentTarget, 'Applying...', () => patchSettings({ autoSettings: true }), 'Recommended settings applied');
+    });
+    const crownInput = document.getElementById('koc-crown-input');
+    crownInput?.addEventListener('change', () => {
+        const value = parseInt(crownInput.value, 10);
+        if (!value || value < 1) {
+            showToast('Crown points start round must be at least 1');
+            return;
+        }
+        run(null, '', () => patchSettings({ crownStartRound: value }), 'Crown points round updated');
+    });
+
+    // Round controls
+    document.getElementById('koc-allot-btn')?.addEventListener('click', (e) => {
+        run(e.currentTarget, 'Allotting...', () => post('allot'), 'Round allotted');
+    });
+    document.getElementById('koc-start-btn')?.addEventListener('click', (e) => {
+        kocSwapSelection = null;
+        run(e.currentTarget, 'Starting...', () => post('start'), 'Round started');
+    });
+    document.getElementById('koc-cancel-btn')?.addEventListener('click', (e) => {
+        kocSwapSelection = null;
+        run(e.currentTarget, 'Cancelling...', () => api(`${API_BASE}/events/${eventId}/koc/allot`, { method: 'DELETE' }), 'Allotment cancelled');
+    });
+    document.getElementById('koc-end-btn')?.addEventListener('click', (e) => {
+        run(e.currentTarget, 'Ending...', () => post('end-round'), 'Round ended');
+    });
+
+    // One-click winner (tap again to clear while the round is in progress)
+    container.querySelectorAll('.koc-win-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const team = Number(btn.dataset.team);
+            const isCorrection = btn.dataset.correction === '1';
+            const already = btn.classList.contains('is-winner');
+            if (already && isCorrection) return;
+            const row = btn.closest('.koc-win-row');
+            row?.querySelectorAll('.koc-win-btn').forEach(b => b.classList.remove('is-winner', 'is-loser'));
+            if (!already) {
+                btn.classList.add('is-winner');
+                row?.querySelectorAll('.koc-win-btn').forEach(b => { if (b !== btn) b.classList.add('is-loser'); });
+            }
+            run(null, '', () => post(`games/${btn.dataset.gameId}/winner`, { team: already ? null : team }),
+                isCorrection ? 'Result corrected' : '');
+        });
+    });
+
+    // Round 1 swaps
+    container.querySelectorAll('.koc-player').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const pid = btn.dataset.playerId;
+            if (!kocSwapSelection) {
+                kocSwapSelection = pid;
+                container.querySelectorAll(`.koc-player[data-player-id="${pid}"]`).forEach(b => b.classList.add('is-selected'));
+                const hintEl = container.querySelector('.koc-round-hint');
+                if (hintEl) hintEl.textContent = 'Now tap the player to swap with.';
+                return;
+            }
+            if (kocSwapSelection === pid) {
+                kocSwapSelection = null;
+                container.querySelectorAll('.koc-player.is-selected').forEach(b => b.classList.remove('is-selected'));
+                return;
+            }
+            const first = kocSwapSelection;
+            kocSwapSelection = null;
+            run(null, '', () => post('swap', { playerA: first, playerB: pid }), 'Players swapped');
+        });
+    });
+}
+
 function renderGamePhase(event, status, activeGames, completedGames, fromShare = false) {
     const maxCourt = event.courts || 1;
     const playerStatusMap = new Map(status.players.map(p => [p.id, p.status]));
     const nickMap = buildNickNameMap(status.players);
     const courtSideLabels = getCourtSideLabels(status);
-    let courtsHtml = '';
-    status.courts.forEach(court => {
+    const kocMode = isKocEvent(status);
+    let courtsHtml = kocMode ? renderKocField(status) : '';
+    (kocMode ? [] : status.courts).forEach(court => {
         const deadlockError = deadlockCourtErrors.get(court.courtId);
         const hasGame = !!court.game;
         const isPlaying = hasGame && court.game.started;
@@ -1953,7 +2519,9 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
     const nickNameMap = nickMap;
 
     let playersSectionHtml = '';
-    if (fixed) {
+    if (kocMode) {
+        playersSectionHtml = renderKocPlayersList(status);
+    } else if (fixed) {
         const teams = getEventTeams(status);
         const waitingTeams = teams.filter(t => t.status === 'WAITING');
         const playingTeams = teams.filter(t => t.status === 'PLAYING');
@@ -2055,7 +2623,7 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
         <div class="event-tab-panel" data-tab-panel="leaderboard">
             <div class="card">
                 <div id="leaderboard-list">
-                    ${renderLeaderboard(status, completedGames)}
+                    ${kocMode ? renderKocLeaderboard(status) : renderLeaderboard(status, completedGames)}
                 </div>
             </div>
         </div>
@@ -2103,12 +2671,18 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
                             const onTeam1 = fixed
                                 ? teamKeyFromPlayerIds(g.players.team1 || []) === currentCompletedGamesFilter
                                 : (g.players.team1 || []).includes(currentCompletedGamesFilter);
-                            if (score1 !== score2) {
-                                const won = onTeam1 ? score1 > score2 : score2 > score1;
+                            const decided = kocMode ? !!g.winnerTeam : score1 !== score2;
+                            if (decided) {
+                                const won = kocMode
+                                    ? (onTeam1 ? g.winnerTeam === 1 : g.winnerTeam === 2)
+                                    : (onTeam1 ? score1 > score2 : score2 > score1);
                                 resultBadge = won
                                     ? `<span class="game-result-thumb game-result-win" title="Won" aria-label="Won">${THUMB_UP_SVG}</span>`
                                     : `<span class="game-result-thumb game-result-loss" title="Lost" aria-label="Lost">${THUMB_DOWN_SVG}</span>`;
                             }
+                        }
+                        if (kocMode) {
+                            return renderKocCompletedGameCard(g, status, nickNameMap, resultBadge);
                         }
                         return `
                         <div class="game-card completed-game-card${isEditing ? ' is-editing-score' : ''}" data-game-id="${g.id}">
@@ -2212,7 +2786,64 @@ function buildPlayedWithTableHtml(playerIds, matrix, players, { useFullNames = f
     `;
 }
 
+/** King of the Courts: completed games per player per court (rows sorted by nickname). */
+function computeKocCourtCounts(event) {
+    const players = event.players || [];
+    const courts = event.courts || 3;
+    const nickNameMap = buildNickNameMap(players);
+    const counts = new Map(players.map(p => [p.id, new Array(courts + 1).fill(0)]));
+    for (const g of (event.gameHistory || [])) {
+        if (!g.completed) continue;
+        for (const pid of [...(g.players?.team1 || []), ...(g.players?.team2 || [])]) {
+            const row = counts.get(pid);
+            if (row && g.courtId >= 1 && g.courtId <= courts) row[g.courtId]++;
+        }
+    }
+    const order = [...players].sort((a, b) =>
+        (nickNameMap.get(a.id) || a.name).localeCompare(nickNameMap.get(b.id) || b.name));
+    return { courts, players: order, counts, nickNameMap };
+}
+
+/** Neutral blue intensity scale: more games on a court = darker cell. */
+function kocCountCellClass(count) {
+    return `koc-count-${Math.min(count, 4)}`;
+}
+
+function buildKocCourtCountTableHtml(event, { useFullNames = false } = {}) {
+    const { courts, players, counts, nickNameMap } = computeKocCourtCounts(event);
+    const courtIds = Array.from({ length: courts }, (_, i) => i + 1);
+    const header = courtIds.map(c =>
+        `<th class="played-with-col-header koc-count-col">${c === 1 ? '👑 C1' : `C${c}`}</th>`).join('');
+    const rows = players.map(p => {
+        const row = counts.get(p.id);
+        const total = courtIds.reduce((sum, c) => sum + row[c], 0);
+        const label = useFullNames ? p.name : (nickNameMap.get(p.id) || p.name);
+        const cells = courtIds.map(c => `<td class="${kocCountCellClass(row[c])}">${row[c]}</td>`).join('');
+        return `<tr><th class="played-with-row-header">${escapeHtml(label)}</th>${cells}<td class="koc-count-total">${total}</td></tr>`;
+    }).join('');
+    return `
+        <table class="played-with-matrix koc-court-count${useFullNames ? ' played-with-matrix-names' : ''}">
+            <thead><tr><th></th>${header}<th class="played-with-col-header koc-count-col">Total</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>
+    `;
+}
+
 function renderPlayedWithCard(event) {
+    if (isKocEvent(event)) {
+        if (!(event.players || []).length) return '';
+        return `
+            <div class="card">
+                <div class="played-with-header">
+                    <div class="card-title" style="font-size:16px; margin:0; flex:1;">Games per Court</div>
+                    <button type="button" class="btn btn-sm btn-secondary played-with-expand-btn" id="played-with-expand" title="Expand full screen" aria-label="Expand games per court">⛶</button>
+                </div>
+                <div id="played-with-list">
+                    <div class="played-with-matrix-container">${buildKocCourtCountTableHtml(event)}</div>
+                </div>
+            </div>
+        `;
+    }
     const { playerIds, matrix, players, isTeamMatrix, labels } = computePlayedWithMatrix(event);
 
     if (playerIds.length === 0) {
@@ -2270,10 +2901,16 @@ async function openPlayedWithFullscreen(event) {
     const existing = document.getElementById('played-with-fullscreen');
     if (existing) existing.remove();
 
-    const { playerIds, matrix, players, isTeamMatrix, labels } = computePlayedWithMatrix(event);
+    const kocMode = isKocEvent(event);
+    const { playerIds, matrix, players, isTeamMatrix, labels } = kocMode
+        ? { playerIds: (event.players || []).map(p => p.id) }
+        : computePlayedWithMatrix(event);
     if (playerIds.length === 0) return;
 
-    const matrixTitle = isTeamMatrix ? 'Team Matchups' : 'Who Played with Who';
+    const matrixTitle = kocMode ? 'Games per Court' : (isTeamMatrix ? 'Team Matchups' : 'Who Played with Who');
+    const tableHtml = kocMode
+        ? buildKocCourtCountTableHtml(event, { useFullNames: true })
+        : buildPlayedWithTableHtml(playerIds, matrix, players, { useFullNames: true, labels, isTeamMatrix });
 
     const overlay = document.createElement('div');
     overlay.id = 'played-with-fullscreen';
@@ -2286,7 +2923,7 @@ async function openPlayedWithFullscreen(event) {
             </div>
             <div class="played-with-rotate-hint" id="played-with-rotate-hint" hidden>Rotate to landscape for the best view</div>
             <div class="played-with-matrix-container played-with-fullscreen-body">
-                ${buildPlayedWithTableHtml(playerIds, matrix, players, { useFullNames: true, labels, isTeamMatrix })}
+                ${tableHtml}
             </div>
         </div>
     `;
@@ -2416,7 +3053,9 @@ function getEventDetailTabs(event, status, fromShare = false) {
         });
         tabs.push({ id: 'stats', label: 'Games', icon: '📊' });
         if (document.querySelector('[data-tab-panel="matchups"]')) {
-            tabs.push({ id: 'matchups', label: 'Played', icon: '🤝' });
+            tabs.push(isKocEvent(status)
+                ? { id: 'matchups', label: 'Per Court', icon: '🎯' }
+                : { id: 'matchups', label: 'Played', icon: '🤝' });
         }
     }
     return tabs;
@@ -2786,7 +3425,31 @@ function resolvePlayerNamePlain(playerId, players) {
     return player?.name || playerId.slice(0, 8);
 }
 
+function buildKocLeaderBoardSheetRows(status) {
+    const courts = status.numCourts || 3;
+    const playerMap = new Map((status.players || []).map(p => [p.id, p]));
+    const courtHeaders = Array.from({ length: courts }, (_, i) => excelCell(`Court ${i + 1} Wins`));
+    const header = excelRow([
+        excelCell('Rank'),
+        excelCell('Player'),
+        excelCell('Games'),
+        excelCell('Crown Points'),
+        ...courtHeaders,
+        excelCell('Total Wins'),
+    ]);
+    const rows = (status.koc?.standings || []).filter(s => s.gamesPlayed > 0).map((s, idx) => excelRow([
+        excelCell(idx + 1, 'Number'),
+        excelCell(playerMap.get(s.playerId)?.name || s.playerId.slice(0, 8)),
+        excelCell(s.gamesPlayed, 'Number'),
+        excelCell(s.crownPoints, 'Number'),
+        ...Array.from({ length: courts }, (_, i) => excelCell(s.courtWins?.[i + 1] || 0, 'Number')),
+        excelCell(s.totalWins, 'Number'),
+    ]));
+    return [header, ...rows];
+}
+
 function buildLeaderBoardSheetRows(status, completedGames) {
+    if (isKocEvent(status)) return buildKocLeaderBoardSheetRows(status);
     const players = status.players || [];
     const playerMap = new Map(players.map(p => [p.id, p]));
     const { stats, sorted, isTeam } = computeLeaderboardStats(status, completedGames);
@@ -2820,12 +3483,13 @@ function buildLeaderBoardSheetRows(status, completedGames) {
 
 function buildGameStatsSheetRows(status, completedGames) {
     const players = status.players || [];
+    const koc = isKocEvent(status);
     const header = excelRow([
         excelCell('Game #'),
         excelCell('Court'),
         excelCell('Team 1'),
         excelCell('Team 2'),
-        excelCell('Score'),
+        excelCell(koc ? 'Winner' : 'Score'),
         excelCell('Start'),
         excelCell('End'),
         excelCell('Duration'),
@@ -2833,7 +3497,9 @@ function buildGameStatsSheetRows(status, completedGames) {
     const rows = (completedGames || []).map(g => {
         const team1 = (g.players?.team1 || []).map(id => resolvePlayerNamePlain(id, players)).join(', ');
         const team2 = (g.players?.team2 || []).map(id => resolvePlayerNamePlain(id, players)).join(', ');
-        const score = `${g.scores?.[0] || 0}-${g.scores?.[1] || 0}`;
+        const score = koc
+            ? (g.winnerTeam ? `Team ${g.winnerTeam} (round ${g.roundNumber || '?'})` : '')
+            : `${g.scores?.[0] || 0}-${g.scores?.[1] || 0}`;
         const start = g.startedAt ? new Date(g.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
         const end = g.completedAt ? new Date(g.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
         const duration = (g.startedAt && g.completedAt)
@@ -2848,6 +3514,25 @@ function buildGameStatsSheetRows(status, completedGames) {
             excelCell(start),
             excelCell(end),
             excelCell(duration),
+        ]);
+    });
+    return [header, ...rows];
+}
+
+function buildKocCourtCountSheetRows(event) {
+    const { courts, players, counts } = computeKocCourtCounts(event);
+    const courtIds = Array.from({ length: courts }, (_, i) => i + 1);
+    const header = excelRow([
+        excelCell('Player'),
+        ...courtIds.map(c => excelCell(`Court ${c}`)),
+        excelCell('Total'),
+    ]);
+    const rows = [...players].sort((a, b) => a.name.localeCompare(b.name)).map(p => {
+        const row = counts.get(p.id);
+        return excelRow([
+            excelCell(p.name),
+            ...courtIds.map(c => excelCell(row[c], 'Number')),
+            excelCell(courtIds.reduce((sum, c) => sum + row[c], 0), 'Number'),
         ]);
     });
     return [header, ...rows];
@@ -3028,8 +3713,11 @@ function downloadEventExcel(event, status, completedGames) {
     const xml = buildExcelWorkbookXml([
         { name: 'Leader Board', rows: buildLeaderBoardSheetRows(status, completedGames) },
         { name: 'Game Stats', rows: buildGameStatsSheetRows(status, completedGames) },
-        { name: 'Who Played with Who', rows: buildPlayedWithSheetRows(event) },
-        { name: 'DUPR Import', rows: buildDuprSheetRows(event, status, completedGames) },
+        isKocEvent(status)
+            ? { name: 'Games per Court', rows: buildKocCourtCountSheetRows(event) }
+            : { name: 'Who Played with Who', rows: buildPlayedWithSheetRows(event) },
+        // King of the Courts keeps no scores, so there is nothing to import into DUPR.
+        ...(isKocEvent(status) ? [] : [{ name: 'DUPR Import', rows: buildDuprSheetRows(event, status, completedGames) }]),
     ]);
 
     const blob = new Blob([xml], { type: 'application/vnd.ms-excel' });

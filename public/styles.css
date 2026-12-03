@@ -2581,3 +2581,203 @@ body.action-in-flight * {
     pointer-events: none;
     transition: opacity 0.15s;
 }
+
+/* ───────── King of the Courts ───────── */
+.form-hint {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-top: 4px;
+    line-height: 1.35;
+}
+
+.koc-msg {
+    margin: 10px 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.4;
+    font-weight: 500;
+}
+.koc-msg-ok { background: #f0fdf4; border: 1px solid #86efac; color: #166534; }
+.koc-msg-warn { background: #fffbeb; border: 1px solid #d97706; color: #92400e; }
+.koc-msg-tips { margin-top: 6px; font-weight: 400; display: flex; flex-direction: column; gap: 4px; }
+
+.koc-mode-pill {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 2px 8px;
+    border-radius: 999px;
+}
+.koc-mode-pill.is-auto { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+.koc-mode-pill.is-custom { background: #f8fafc; color: #475569; border: 1px solid #e2e8f0; }
+
+.koc-settings { display: flex; flex-direction: column; }
+.koc-setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 0;
+    border-top: 1px solid var(--border);
+}
+.koc-setting-row.is-locked { opacity: 0.55; }
+.koc-setting-text { min-width: 0; }
+.koc-setting-label { font-size: 13px; font-weight: 600; }
+.koc-setting-hint { font-size: 11px; color: var(--text-secondary); line-height: 1.3; }
+
+.koc-toggle {
+    display: inline-flex;
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+}
+.koc-setting-btn {
+    border: 0;
+    background: #fff;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 10px;
+    min-height: 32px;
+    cursor: pointer;
+}
+.koc-setting-btn + .koc-setting-btn { border-left: 1px solid var(--border); }
+.koc-setting-btn.is-on { background: var(--primary); color: #fff; }
+.koc-setting-btn:disabled { cursor: not-allowed; }
+
+.koc-crown-input {
+    width: 64px;
+    flex-shrink: 0;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 14px;
+    text-align: center;
+}
+
+.koc-seats {
+    margin-top: 6px;
+    padding: 8px 10px;
+    background: #f8fafc;
+    border-radius: 8px;
+    font-size: 12px;
+    color: #475569;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.koc-seat-line { display: flex; justify-content: space-between; gap: 8px; }
+
+.koc-round-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 2px 2px 4px;
+}
+.koc-round-title { font-size: 16px; font-weight: 700; }
+.koc-round-phase {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-left: 4px;
+}
+.koc-round-hint { font-size: 12px; color: var(--text-secondary); margin-top: 2px; line-height: 1.35; }
+.koc-round-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+/* Win/lose icons sitting on the net: one per side, spanning the two kitchens */
+.koc-win-row {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 16px; /* leaves the net post visible between the icons */
+    margin: 0 -40px;
+}
+.koc-win-btn {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.9);
+    background: rgba(255, 255, 255, 0.85);
+    color: #94a3b8;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s, transform 0.08s;
+}
+.koc-win-btn:active { transform: scale(0.92); }
+.koc-win-btn .koc-thumb { display: inline-flex; }
+.koc-win-btn .koc-thumb-down { display: none; }
+.koc-win-btn.is-winner { background: var(--success); border-color: #fff; color: #fff; }
+.koc-win-btn.is-loser { background: var(--danger); border-color: #fff; color: #fff; }
+.koc-win-btn.is-loser .koc-thumb-up { display: none; }
+.koc-win-btn.is-loser .koc-thumb-down { display: inline-flex; }
+
+.koc-wait-area {
+    margin-top: 8px;
+    padding: 6px 8px;
+    border: 1px dashed #cbd5e1;
+    border-radius: 10px;
+    background: #f8fafc;
+}
+.koc-wait-title {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #64748b;
+    margin-bottom: 4px;
+}
+.koc-wait-chips { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+
+.koc-player-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    font-size: 12px;
+    color: inherit;
+}
+button.koc-player {
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+    min-height: 28px;
+}
+.court-player-name button.koc-player { background: rgba(255,255,255,0.85); }
+.koc-player.is-selected {
+    background: #fde68a !important;
+    border-color: #d97706;
+    box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.35);
+}
+
+.koc-team-won { font-weight: 700; color: var(--success); }
+.koc-rank-note { font-size: 11px; color: var(--text-secondary); margin-bottom: 8px; line-height: 1.35; }
+
+/* King of the Courts: games-per-court table */
+.played-with-matrix.koc-court-count td,
+.played-with-matrix.koc-court-count .koc-count-col {
+    width: auto;
+    min-width: 44px;
+    max-width: none;
+    padding: 4px 6px;
+}
+.koc-court-count td.koc-count-0 { background: #f3f4f6; color: #9ca3af; }
+.koc-court-count td.koc-count-1 { background: #dbeafe; color: #1e3a8a; }
+.koc-court-count td.koc-count-2 { background: #93c5fd; color: #1e3a8a; }
+.koc-court-count td.koc-count-3 { background: #3b82f6; color: #fff; }
+.koc-court-count td.koc-count-4 { background: #1d4ed8; color: #fff; }
+.koc-court-count td.koc-count-total { font-weight: 700; background: #fff; }

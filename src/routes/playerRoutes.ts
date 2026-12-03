@@ -140,6 +140,9 @@ router.post('/:eventId/players', withEventAccess as any, loadEvent as any, async
     if (event.isFixedPartnerDoubles()) {
       return res.status(400).json({ error: 'Use POST /events/:eventId/teams to add fixed partner teams' });
     }
+    if (event.isKingOfCourts() && event.isStarted()) {
+      return res.status(400).json({ error: 'Players cannot be added after a King of the Courts event has started' });
+    }
 
     const existingReg = event.getRegistration(player.id);
     if (existingReg) {
@@ -168,6 +171,10 @@ router.patch('/:eventId/players/:playerId', withEventAccess as any, loadEvent as
     const validStatuses = ['WAITING', 'PLAYING', 'UNAVAILABLE', 'AWAY', 'RETIRED'];
     if (!validStatuses.includes(status)) {
       return res.status(400).json({ error: 'Invalid status. Must be WAITING, PLAYING, UNAVAILABLE, AWAY, or RETIRED' });
+    }
+
+    if (event.isKingOfCourts()) {
+      return res.status(400).json({ error: 'Player status cannot be changed in a King of the Courts event' });
     }
 
     const playerId = req.params.playerId as string;

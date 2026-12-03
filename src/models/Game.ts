@@ -17,6 +17,10 @@ export interface Game {
   completedAt?: Date;
   /** Soft-constraint notice from auto/manual allotment (shown until start/cancel) */
   allotmentWarning?: string;
+  /** King of the Courts: round this game belongs to. */
+  roundNumber?: number;
+  /** King of the Courts: winning side (no scores are kept). */
+  winnerTeam?: 1 | 2;
 }
 
 export function createGame(

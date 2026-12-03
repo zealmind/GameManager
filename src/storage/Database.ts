@@ -105,7 +105,24 @@ export class Database {
     await this.migrateAddFixedPartnerId();
     await this.migrateAddConsecutiveGamesPlayed();
     await this.migrateAddEventCreatedAt();
+    await this.migrateAddKingOfCourts();
     await this.load();
+  }
+
+  /** King of the Courts: ladder state on events, round + winner on games. */
+  private async migrateAddKingOfCourts(): Promise<void> {
+    const stmts = [
+      'ALTER TABLE events ADD COLUMN koc_state TEXT',
+      'ALTER TABLE games ADD COLUMN round_number INTEGER',
+      'ALTER TABLE games ADD COLUMN winner_team INTEGER',
+    ];
+    for (const sql of stmts) {
+      try {
+        await this.client.execute(sql);
+      } catch {
+        // column already exists
+      }
+    }
   }
 
   /** Add dupr_id to existing players tables that predate the column. */
@@ -250,8 +267,8 @@ export class Database {
     return {
       sql: `INSERT INTO games (
               id, eventId, gameNumber, courtId, players, scores, createdAt,
-              completed, started, startedAt, completedAt, in_history
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              completed, started, startedAt, completedAt, in_history, round_number, winner_team
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               eventId = excluded.eventId,
               gameNumber = excluded.gameNumber,
@@ -263,7 +280,9 @@ export class Database {
               started = excluded.started,
               startedAt = excluded.startedAt,
               completedAt = excluded.completedAt,
-              in_history = excluded.in_history`,
+              in_history = excluded.in_history,
+              round_number = excluded.round_number,
+              winner_team = excluded.winner_team`,
       args: [
         g.id,
         g.eventId,
@@ -280,6 +299,8 @@ export class Database {
         g.startedAt ? (g.startedAt instanceof Date ? g.startedAt.toISOString() : g.startedAt) : null,
         g.completedAt ? (g.completedAt instanceof Date ? g.completedAt.toISOString() : g.completedAt) : null,
         inHistory ? 1 : 0,
+        g.roundNumber ?? null,
+        g.winnerTeam ?? null,
       ],
     };
   }
@@ -368,8 +389,8 @@ export class Database {
     }
 
     stmts.push({
-      sql: `INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sql: `INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               name = excluded.name,
               courts = excluded.courts,
@@ -378,7 +399,8 @@ export class Database {
               endedAt = excluded.endedAt,
               owner_id = excluded.owner_id,
               format = excluded.format,
-              createdAt = excluded.createdAt`,
+              createdAt = excluded.createdAt,
+              koc_state = excluded.koc_state`,
       args: [
         event.id,
         event.name,
@@ -389,6 +411,7 @@ export class Database {
         (event as any).ownerId || null,
         event.format || 'ROTATING_DOUBLES',
         event.createdAt ? event.createdAt.toISOString() : new Date().toISOString(),
+        event.koc ? JSON.stringify(event.koc) : null,
       ],
     });
 
@@ -465,14 +488,14 @@ export class Database {
       }
 
       const eventRows = await this.client.execute(
-        'SELECT id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt FROM events'
+        'SELECT id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state FROM events'
       );
       const regRows = await this.client.execute(
         'SELECT eventId, playerId, gamesPlayedCount, status, targetGames, partners, priority, nick_name, fixed_partner_id, consecutive_games_played FROM registrations'
       );
       const gameRows = await this.client.execute(
         `SELECT id, eventId, gameNumber, courtId, players, scores, createdAt,
-                completed, started, startedAt, completedAt, in_history FROM games`
+                completed, started, startedAt, completedAt, in_history, round_number, winner_team FROM games`
       );
       const shareRows = await this.client.execute(
         'SELECT token, event_id, permission, invited_by, created_at FROM shared_access'
@@ -526,6 +549,10 @@ export class Database {
           startedAt: row.startedAt ? new Date(row.startedAt) : undefined,
           completedAt: row.completedAt ? new Date(row.completedAt) : undefined,
           ...(allotmentWarning ? { allotmentWarning } : {}),
+          ...(row.round_number != null ? { roundNumber: Number(row.round_number) } : {}),
+          ...(row.winner_team === 1 || row.winner_team === 2 || row.winner_team === '1' || row.winner_team === '2'
+            ? { winnerTeam: Number(row.winner_team) as 1 | 2 }
+            : {}),
         };
         const bucket = gamesByEvent.get(game.eventId) || { active: [], history: [] };
         if (row.in_history) bucket.history.push(game);
@@ -557,6 +584,14 @@ export class Database {
           : (event.startedAt || event.endedAt || new Date(0));
         (event as any).ownerId = row.owner_id || '';
         event.sharedAccess = sharesByEvent.get(event.id) || [];
+        if (row.koc_state) {
+          try {
+            const parsed = JSON.parse(row.koc_state as string);
+            event.koc = { ...event.getKocState(), ...parsed };
+          } catch {
+            // keep default ladder state
+          }
+        }
 
         const regs = regsByEvent.get(event.id) || [];
         for (const r of regs) {
@@ -732,8 +767,8 @@ export class Database {
     event.sharedAccess = [];
     this.events.set(event.id, event);
     await this.client.execute(
-      'INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [event.id, event.name, event.courts, event.totalGamesToPlay, null, null, ownerId, event.format, event.createdAt.toISOString()]
+      'INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [event.id, event.name, event.courts, event.totalGamesToPlay, null, null, ownerId, event.format, event.createdAt.toISOString(), event.koc ? JSON.stringify(event.koc) : null]
     );
     return event;
   }
@@ -753,6 +788,14 @@ export class Database {
       ownerId,
       source.format
     );
+    if (source.isKingOfCourts() && source.koc) {
+      event.koc = {
+        settings: { ...source.koc.settings },
+        autoSettings: source.koc.autoSettings,
+        round: 0,
+        waitAreas: {},
+      };
+    }
     if (source.isFixedPartnerDoubles()) {
       const seen = new Set<string>();
       for (const reg of source.registrations.values()) {

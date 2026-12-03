@@ -2,8 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { Player } from './Player';
 import type { Game } from './Game';
 import type { EventPlayerRegistration, PlayerStatus } from './EventPlayerRegistration';
+import {
+  KOC_MIN_COURTS,
+  checkPlayerCount,
+  createKocState,
+  normalizeKocSettings,
+  recommendKocSettings,
+  type KocSettings,
+  type KocState,
+} from './KingOfCourts';
 
-export type EventFormat = 'ROTATING_DOUBLES' | 'FIXED_PARTNER_DOUBLES' | 'SINGLES_ROUND_ROBIN';
+export type EventFormat = 'ROTATING_DOUBLES' | 'FIXED_PARTNER_DOUBLES' | 'SINGLES_ROUND_ROBIN' | 'KING_OF_COURTS';
 
 export interface EventTeam {
   id: string;
@@ -33,6 +42,8 @@ export class Event {
   startedAt?: Date;
   endedAt?: Date;
   sharedAccess: Array<{ token: string; permission: 'viewer' | 'moderator'; invitedBy: string; createdAt: string }>;
+  /** King of the Courts ladder state (only for KING_OF_COURTS events). */
+  koc?: KocState;
 
   constructor(name: string, totalGamesToPlay: number, numCourts: number, format: EventFormat = 'ROTATING_DOUBLES') {
     this.id = randomUUID();
@@ -47,6 +58,58 @@ export class Event {
     this.nextGameNumber = 1;
     this.createdAt = new Date();
     this.sharedAccess = [];
+    if (format === 'KING_OF_COURTS') {
+      this.koc = createKocState();
+    }
+  }
+
+  isKingOfCourts(): boolean {
+    return this.format === 'KING_OF_COURTS';
+  }
+
+  /** KOC: ensure state exists and return it. */
+  getKocState(): KocState {
+    if (!this.koc) this.koc = createKocState();
+    return this.koc;
+  }
+
+  /** KOC: while settings are automatic, follow the recommendation for the current player count. */
+  applyKocRecommendation(): void {
+    if (!this.isKingOfCourts() || this.isStarted()) return;
+    const state = this.getKocState();
+    if (!state.autoSettings) return;
+    const rec = recommendKocSettings(this.courts, this.registrations.size, state.settings.crownStartRound);
+    if (rec) state.settings = rec;
+  }
+
+  /** KOC: update settings before start. Explicit wait settings switch off automatic mode. */
+  updateKocSettings(input: Partial<KocSettings> & { autoSettings?: boolean }): { ok: boolean; error?: string } {
+    if (!this.isKingOfCourts()) return { ok: false, error: 'Not a King of the Courts event' };
+    const state = this.getKocState();
+    const waitKeys: Array<keyof KocSettings> = ['courtDemotionWait', 'topWinnerWait', 'bottomLoserWait', 'demoteToBottomWait'];
+    const changesWaits = waitKeys.some(k => input[k] !== undefined);
+    if (this.isStarted() && (changesWaits || input.autoSettings !== undefined)) {
+      return { ok: false, error: 'Wait settings cannot be changed after the event has started' };
+    }
+    if (input.crownStartRound !== undefined) {
+      if (!Number.isInteger(input.crownStartRound) || input.crownStartRound < 1) {
+        return { ok: false, error: 'Crown points start round must be at least 1' };
+      }
+      if (this.isEnded()) return { ok: false, error: 'Cannot edit event parameters after the event has ended' };
+    }
+    const next: KocSettings = { ...state.settings };
+    for (const k of waitKeys) {
+      if (input[k] !== undefined) (next as any)[k] = !!input[k];
+    }
+    if (input.crownStartRound !== undefined) next.crownStartRound = input.crownStartRound;
+    state.settings = normalizeKocSettings(next);
+    if (input.autoSettings !== undefined) {
+      state.autoSettings = !!input.autoSettings;
+    } else if (changesWaits) {
+      state.autoSettings = false;
+    }
+    this.applyKocRecommendation();
+    return { ok: true };
   }
 
   isFixedPartnerDoubles(): boolean {
@@ -77,6 +140,13 @@ export class Event {
   }
 
   validateCanStart(): { ok: boolean; error?: string } {
+    if (this.isKingOfCourts()) {
+      if (this.courts < KOC_MIN_COURTS) {
+        return { ok: false, error: `King of the Courts needs at least ${KOC_MIN_COURTS} courts` };
+      }
+      const check = checkPlayerCount(this.getKocState().settings, this.courts, this.registrations.size);
+      return check.ok ? { ok: true } : { ok: false, error: check.error };
+    }
     if (this.isFixedPartnerDoubles()) {
       const teams = this.getTeams();
       if (teams.length < 2) {
@@ -220,6 +290,7 @@ export class Event {
         consecutiveGamesPlayed: 0,
       };
       this.registrations.set(player.id, registration);
+      this.applyKocRecommendation();
     }
   }
 
@@ -260,6 +331,7 @@ export class Event {
     }
     this.players.delete(playerId);
     this.registrations.delete(playerId);
+    this.applyKocRecommendation();
   }
 
   setTeamStatus(playerId: string, status: PlayerStatus, extra?: Partial<EventPlayerRegistration>): void {
@@ -316,9 +388,24 @@ export class Event {
       return { ok: false, error: 'Cannot edit event parameters after the event has ended' };
     }
 
+    if (this.isKingOfCourts() && params.totalGamesToPlay !== undefined) {
+      return { ok: false, error: 'King of the Courts has no allowed number of games per player' };
+    }
+
     if (params.courts !== undefined) {
       if (!Number.isInteger(params.courts) || params.courts < 1) {
         return { ok: false, error: 'Court count must be at least 1' };
+      }
+      if (this.isKingOfCourts()) {
+        if (params.courts < KOC_MIN_COURTS) {
+          return { ok: false, error: `King of the Courts needs at least ${KOC_MIN_COURTS} courts` };
+        }
+        if (this.isStarted() && params.courts !== this.courts) {
+          return { ok: false, error: 'Court count is fixed once a King of the Courts event has started' };
+        }
+        this.courts = params.courts;
+        this.applyKocRecommendation();
+        return { ok: true };
       }
       const blockingCourts = [...new Set(
         this.games

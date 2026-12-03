@@ -4,6 +4,7 @@ import eventRoutes from './routes/eventRoutes';
 import playerRoutes from './routes/playerRoutes';
 import gameRoutes from './routes/gameRoutes';
 import authRoutes from './routes/authRoutes';
+import kocRoutes from './routes/kocRoutes';
 import path from 'node:path';
 
 import { Database } from './storage/Database';
@@ -81,6 +82,7 @@ app.use('/events', eventRoutes);
 app.use('/players', playerRoutes);
 app.use('/events', playerRoutes);
 app.use('/events', gameRoutes);
+app.use('/events', kocRoutes);
 
 // Serve app shell for SPA routes (skip if it looks like an asset request)
 app.get('*', (req, res) => {
