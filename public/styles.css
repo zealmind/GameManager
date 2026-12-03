@@ -2781,3 +2781,68 @@ button.koc-player {
 .koc-court-count td.koc-count-3 { background: #3b82f6; color: #fff; }
 .koc-court-count td.koc-count-4 { background: #1d4ed8; color: #fff; }
 .koc-court-count td.koc-count-total { font-weight: 700; background: #fff; }
+
+/* Signup sheet (organiser modal) */
+.signup-modal .form-group textarea {
+    width: 100%;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 16px;
+    font-family: inherit;
+    background: var(--card-bg);
+    resize: vertical;
+}
+.signup-modal .form-group textarea:focus { outline: none; border-color: var(--primary); }
+.signup-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.signup-form-row .form-group input { min-width: 0; }
+.signup-qr-edit { display: flex; align-items: center; gap: 12px; }
+.signup-qr-thumb { width: 88px; height: 88px; object-fit: contain; border: 1px solid var(--border); border-radius: 8px; background: #fff; flex-shrink: 0; }
+.signup-qr-empty { display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--text-secondary); }
+.signup-qr-actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.signup-file-btn { cursor: pointer; margin: 0; color: var(--text) !important; font-size: 13px !important; }
+.signup-check { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; margin: 4px 0 12px; }
+.signup-check input { width: 18px; height: 18px; }
+.signup-delete-link { display: block; margin: 12px auto 0; background: none; border: none; color: var(--danger); font-size: 13px; font-weight: 600; cursor: pointer; padding: 6px; }
+.signup-refresh-link { color: var(--text-secondary); font-weight: 500; margin-top: 6px; }
+
+.signup-summary-card { background: var(--bg); border-radius: 10px; padding: 12px; margin-bottom: 12px; display: grid; gap: 4px; justify-items: start; }
+.signup-summary-title { font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
+.signup-summary-meta { font-size: 13px; }
+.signup-status { font-size: 12px; font-weight: 700; margin-bottom: 4px; }
+.signup-status.is-open { color: var(--success); }
+.signup-status.is-closed { color: var(--warning); }
+
+.signup-entries-head { display: flex; justify-content: space-between; align-items: center; margin: 18px 0 6px; }
+.signup-entries-title { font-weight: 700; font-size: 14px; }
+.signup-pay-summary { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.signup-pay-summary span { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.signup-pay-PAID { background: #dcfce7; color: #166534; }
+.signup-pay-UNPAID { background: var(--bg); color: var(--text-secondary); }
+.signup-entries { list-style: none; margin-bottom: 12px; }
+.signup-entry { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border); }
+.signup-entry:first-child { border-top: none; }
+.signup-entry-num { width: 20px; text-align: right; font-size: 12px; color: var(--text-secondary); flex-shrink: 0; }
+.signup-entry-who { flex: 1; min-width: 0; }
+.signup-entry-name { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+.signup-entry-phone { font-size: 12px; color: var(--primary); text-decoration: none; }
+.signup-tag { font-size: 10px; font-weight: 700; color: var(--primary); background: #dbeafe; padding: 1px 6px; border-radius: 999px; vertical-align: middle; }
+.signup-pay-select { border: none; border-radius: 999px; font-size: 12px; font-weight: 700; padding: 5px 8px; flex-shrink: 0; font-family: inherit; }
+.signup-remove { background: none; border: none; font-size: 20px; line-height: 1; color: var(--text-secondary); cursor: pointer; padding: 4px 6px; flex-shrink: 0; }
+.signup-waitlist-head { font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--warning); margin-top: 4px; }
+.signup-empty { font-size: 14px; padding: 8px 0 12px; }
+.signup-entry-source { font-size: 12px; color: var(--text-secondary); }
+.signup-remove-spacer { width: 32px; flex-shrink: 0; }
+.signup-pay-PAY_AT_VENUE { background: #dbeafe; color: #1e40af; }
+
+/* Add Players: create a new player from the search text */
+.player-create-row {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    padding: 10px 8px; margin-bottom: 4px; border: 1px dashed var(--primary); border-radius: 8px;
+    background: #eff6ff; color: var(--primary-dark); font-size: 14px; text-align: left; cursor: pointer;
+}
+.player-create-row strong { overflow-wrap: anywhere; }
+.player-create-plus {
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+    width: 22px; height: 22px; border-radius: 50%; background: var(--primary); color: #fff; font-weight: 700;
+}

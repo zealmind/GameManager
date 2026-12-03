@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.Event = void 0;
 exports.teamKey = teamKey;
 const node_crypto_1 = require("node:crypto");
+const KingOfCourts_1 = require("./KingOfCourts");
 function teamKey(playerIdA, playerIdB) {
     return playerIdA < playerIdB ? `${playerIdA}|${playerIdB}` : `${playerIdB}|${playerIdA}`;
 }
@@ -17,9 +18,12 @@ class Event {
     totalGamesToPlay;
     gameHistory; // completed games
     nextGameNumber;
+    createdAt;
     startedAt;
     endedAt;
     sharedAccess;
+    /** King of the Courts ladder state (only for KING_OF_COURTS events). */
+    koc;
     constructor(name, totalGamesToPlay, numCourts, format = 'ROTATING_DOUBLES') {
         this.id = (0, node_crypto_1.randomUUID)();
         this.name = name;
@@ -31,7 +35,65 @@ class Event {
         this.totalGamesToPlay = totalGamesToPlay;
         this.gameHistory = []; // completed games
         this.nextGameNumber = 1;
+        this.createdAt = new Date();
         this.sharedAccess = [];
+        if (format === 'KING_OF_COURTS') {
+            this.koc = (0, KingOfCourts_1.createKocState)();
+        }
+    }
+    isKingOfCourts() {
+        return this.format === 'KING_OF_COURTS';
+    }
+    /** KOC: ensure state exists and return it. */
+    getKocState() {
+        if (!this.koc)
+            this.koc = (0, KingOfCourts_1.createKocState)();
+        return this.koc;
+    }
+    /** KOC: while settings are automatic, follow the recommendation for the current player count. */
+    applyKocRecommendation() {
+        if (!this.isKingOfCourts() || this.isStarted())
+            return;
+        const state = this.getKocState();
+        if (!state.autoSettings)
+            return;
+        const rec = (0, KingOfCourts_1.recommendKocSettings)(this.courts, this.registrations.size, state.settings.crownStartRound);
+        if (rec)
+            state.settings = rec;
+    }
+    /** KOC: update settings before start. Explicit wait settings switch off automatic mode. */
+    updateKocSettings(input) {
+        if (!this.isKingOfCourts())
+            return { ok: false, error: 'Not a King of the Courts event' };
+        const state = this.getKocState();
+        const waitKeys = ['courtDemotionWait', 'topWinnerWait', 'bottomLoserWait', 'demoteToBottomWait'];
+        const changesWaits = waitKeys.some(k => input[k] !== undefined);
+        if (this.isStarted() && (changesWaits || input.autoSettings !== undefined)) {
+            return { ok: false, error: 'Wait settings cannot be changed after the event has started' };
+        }
+        if (input.crownStartRound !== undefined) {
+            if (!Number.isInteger(input.crownStartRound) || input.crownStartRound < 1) {
+                return { ok: false, error: 'Crown points start round must be at least 1' };
+            }
+            if (this.isEnded())
+                return { ok: false, error: 'Cannot edit event parameters after the event has ended' };
+        }
+        const next = { ...state.settings };
+        for (const k of waitKeys) {
+            if (input[k] !== undefined)
+                next[k] = !!input[k];
+        }
+        if (input.crownStartRound !== undefined)
+            next.crownStartRound = input.crownStartRound;
+        state.settings = (0, KingOfCourts_1.normalizeKocSettings)(next);
+        if (input.autoSettings !== undefined) {
+            state.autoSettings = !!input.autoSettings;
+        }
+        else if (changesWaits) {
+            state.autoSettings = false;
+        }
+        this.applyKocRecommendation();
+        return { ok: true };
     }
     isFixedPartnerDoubles() {
         return this.format === 'FIXED_PARTNER_DOUBLES';
@@ -57,6 +119,13 @@ class Event {
         this.assignNickNames();
     }
     validateCanStart() {
+        if (this.isKingOfCourts()) {
+            if (this.courts < KingOfCourts_1.KOC_MIN_COURTS) {
+                return { ok: false, error: `King of the Courts needs at least ${KingOfCourts_1.KOC_MIN_COURTS} courts` };
+            }
+            const check = (0, KingOfCourts_1.checkPlayerCount)(this.getKocState().settings, this.courts, this.registrations.size);
+            return check.ok ? { ok: true } : { ok: false, error: check.error };
+        }
         if (this.isFixedPartnerDoubles()) {
             const teams = this.getTeams();
             if (teams.length < 2) {
@@ -190,6 +259,7 @@ class Event {
                 consecutiveGamesPlayed: 0,
             };
             this.registrations.set(player.id, registration);
+            this.applyKocRecommendation();
         }
     }
     removeTeam(playerId) {
@@ -228,6 +298,7 @@ class Event {
         }
         this.players.delete(playerId);
         this.registrations.delete(playerId);
+        this.applyKocRecommendation();
     }
     setTeamStatus(playerId, status, extra) {
         const mateId = this.getTeamMate(playerId);
@@ -265,6 +336,75 @@ class Event {
         availablePlayers.forEach(reg => {
             this.updateRegistration(reg.playerId, { targetGames: this.totalGamesToPlay });
         });
+    }
+    /**
+     * Update operational event parameters before the event is ended.
+     * Court count cannot drop below a court that still has an active game.
+     */
+    updateParameters(params) {
+        if (this.isEnded()) {
+            return { ok: false, error: 'Cannot edit event parameters after the event has ended' };
+        }
+        if (this.isKingOfCourts() && params.totalGamesToPlay !== undefined) {
+            return { ok: false, error: 'King of the Courts has no allowed number of games per player' };
+        }
+        if (params.courts !== undefined) {
+            if (!Number.isInteger(params.courts) || params.courts < 1) {
+                return { ok: false, error: 'Court count must be at least 1' };
+            }
+            if (this.isKingOfCourts()) {
+                if (params.courts < KingOfCourts_1.KOC_MIN_COURTS) {
+                    return { ok: false, error: `King of the Courts needs at least ${KingOfCourts_1.KOC_MIN_COURTS} courts` };
+                }
+                if (this.isStarted() && params.courts !== this.courts) {
+                    return { ok: false, error: 'Court count is fixed once a King of the Courts event has started' };
+                }
+                this.courts = params.courts;
+                this.applyKocRecommendation();
+                return { ok: true };
+            }
+            const blockingCourts = [...new Set(this.games
+                    .filter(g => !g.completed && g.courtId > params.courts)
+                    .map(g => g.courtId))].sort((a, b) => a - b);
+            if (blockingCourts.length > 0) {
+                const label = blockingCourts.length === 1 ? 'court' : 'courts';
+                return {
+                    ok: false,
+                    error: `Cannot reduce courts while games are active on ${label} ${blockingCourts.join(', ')}`,
+                };
+            }
+            this.courts = params.courts;
+        }
+        if (params.totalGamesToPlay !== undefined) {
+            if (!Number.isInteger(params.totalGamesToPlay) || params.totalGamesToPlay < 1) {
+                return { ok: false, error: 'Allowed number of games must be at least 1' };
+            }
+            this.applyTargetGamesChange(params.totalGamesToPlay);
+        }
+        return { ok: true };
+    }
+    applyTargetGamesChange(newTarget) {
+        const oldTarget = this.totalGamesToPlay;
+        this.totalGamesToPlay = newTarget;
+        for (const reg of this.registrations.values()) {
+            if (reg.status === 'RETIRED')
+                continue;
+            const wasFulfilled = reg.gamesPlayedCount >= oldTarget || reg.status === 'FULLFILLED';
+            this.updateRegistration(reg.playerId, { targetGames: newTarget });
+            const updated = this.registrations.get(reg.playerId);
+            if (!updated)
+                continue;
+            if (updated.status === 'PLAYING' || updated.status === 'UNAVAILABLE')
+                continue;
+            if (updated.gamesPlayedCount >= newTarget) {
+                if (updated.status === 'WAITING' || updated.status === 'FULLFILLED') {
+                    updated.status = 'AWAY';
+                }
+            }
+            else if (wasFulfilled && (updated.status === 'AWAY' || updated.status === 'FULLFILLED')) {
+                updated.status = 'WAITING';
+            }
+        }
     }
     getAvailablePlayers() {
         if (this.isFixedPartnerDoubles()) {

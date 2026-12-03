@@ -1,0 +1,259 @@
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { Database } from '../storage/Database';
+import { SignupStore } from '../storage/SignupStore';
+import { signJwt } from '../middleware/auth';
+import { maskPhone, normalizePhone, validateEntryInput, validateSheetInput } from '../models/SignupSheet';
+import app from '../server';
+
+const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+describe('Signup sheet validation', () => {
+  it('normalises and masks phone numbers', () => {
+    expect(normalizePhone(' +91 98765-43210 ')).toBe('+919876543210');
+    expect(maskPhone('+919876543210')).toBe('•••• 210');
+  });
+
+  it('validates enrolment input', () => {
+    expect(validateEntryInput({ name: '  Asha  ', phone: '98765 43210' })).toEqual({
+      ok: true, value: { name: 'Asha', phone: '9876543210', paymentStatus: 'UNPAID' },
+    });
+    expect(validateEntryInput({ name: '', phone: '9876543210' }).ok).toBe(false);
+    expect(validateEntryInput({ name: 'A', phone: '123' }).ok).toBe(false);
+    expect(validateEntryInput({ name: 'A', phone: '9876543210', paymentStatus: 'MAYBE' }).ok).toBe(false);
+    expect(validateEntryInput({ paymentStatus: 'PAID' }, { partial: true })).toEqual({ ok: true, value: { paymentStatus: 'PAID' } });
+  });
+
+  it('validates sheet input', () => {
+    expect(validateSheetInput({ date: '2026-12-20', time: '18:30', capacity: '16' })).toEqual({
+      ok: true, value: { date: '2026-12-20', time: '18:30', capacity: 16 },
+    });
+    expect(validateSheetInput({ date: '20/12/2026' }).ok).toBe(false);
+    expect(validateSheetInput({ time: '25:00' }).ok).toBe(false);
+    expect(validateSheetInput({ capacity: 0 }).ok).toBe(false);
+    expect(validateSheetInput({ title: '   ' }).ok).toBe(false);
+    expect(validateSheetInput({ paymentQr: 'data:text/html;base64,AAAA' }).ok).toBe(false);
+    expect(validateSheetInput({ paymentQr: PNG_1PX }).ok).toBe(true);
+  });
+});
+
+describe('Signup sheet API', () => {
+  let server: Server;
+  let base: string;
+  let db: Database;
+  let ownerToken: string;
+  let ownerId: string;
+  let eventId: string;
+
+  beforeAll(async () => {
+    db = Database.getInstance();
+    await db.init();
+    server = app.listen(0);
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterAll(async () => {
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  beforeEach(async () => {
+    await db.clear();
+    SignupStore.getInstance().reset();
+    ownerId = (await db.createUser(`owner-${Date.now()}@test.local`, 'Owner', 'local')).id;
+    ownerToken = signJwt(ownerId);
+    const event = await db.createEvent('Saturday Social', 6, 3, ownerId);
+    eventId = event.id;
+  });
+
+  async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const json: any = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
+    return { status: res.status, json, res };
+  }
+  const anonymous = {};
+  const owner = () => ({ Authorization: `Bearer ${ownerToken}` });
+
+  async function createSheet(extra: Record<string, unknown> = {}) {
+    const r = await call('PUT', `/events/${eventId}/signup`, { date: '2026-12-20', time: '18:30', ...extra }, owner());
+    expect(r.status).toBe(200);
+    return r.json.sheet.token as string;
+  }
+
+  it('requires the owner to manage the sheet', async () => {
+    expect((await call('PUT', `/events/${eventId}/signup`, {}, anonymous)).status).toBe(401);
+    const r = await call('GET', `/events/${eventId}/signup`, undefined, owner());
+    expect(r.json).toEqual({ sheet: null, entries: [] });
+  });
+
+  it('creates a sheet with defaults from the event', async () => {
+    const r = await call('PUT', `/events/${eventId}/signup`, { fee: '₹200', paymentQr: PNG_1PX }, owner());
+    expect(r.status).toBe(200);
+    expect(r.json.sheet).toMatchObject({
+      title: 'Saturday Social', format: 'Rotating Doubles', fee: '₹200', hasPaymentQr: true, open: true,
+    });
+    const qr = await call('GET', `/public/signups/${r.json.sheet.token}/qr`);
+    expect(qr.status).toBe(200);
+    expect(qr.res.headers.get('content-type')).toBe('image/png');
+  });
+
+  it('lets people enrol, see others with masked phones, and edit only their own entry', async () => {
+    const token = await createSheet();
+
+    const a = await call('POST', `/public/signups/${token}/entries`, { name: 'Asha', phone: '98765 43210', paymentStatus: 'PAID' });
+    expect(a.status).toBe(201);
+    expect(a.json.entries).toEqual([expect.objectContaining({ name: 'Asha', phone: '9876543210', mine: true, paymentStatus: 'PAID' })]);
+    const aKey = a.json.editKey as string;
+    const aId = a.json.entryId as string;
+
+    const b = await call('POST', `/public/signups/${token}/entries`, { name: 'Ben', phone: '9123456789' });
+    expect(b.status).toBe(201);
+    const bView = b.json.entries.find((e: any) => e.name === 'Asha');
+    expect(bView).toMatchObject({ phone: '•••• 210', mine: false });
+
+    // duplicate
+    const dup = await call('POST', `/public/signups/${token}/entries`, { name: 'asha', phone: '9876543210' });
+    expect(dup.status).toBe(409);
+
+    // Ben's device cannot edit Asha
+    const denied = await call('PATCH', `/public/signups/${token}/entries/${aId}`, { paymentStatus: 'UNPAID' }, { 'X-Edit-Key': b.json.editKey });
+    expect(denied.status).toBe(403);
+
+    const edited = await call('PATCH', `/public/signups/${token}/entries/${aId}`, { name: 'Asha K', paymentStatus: 'UNPAID' },
+      { 'X-Edit-Key': aKey, 'X-Edit-Keys': `${aId}:${aKey}` });
+    expect(edited.status).toBe(200);
+    expect(edited.json.entries[0]).toMatchObject({ name: 'Asha K', paymentStatus: 'UNPAID', mine: true, waitlisted: true });
+
+    const withdrawn = await call('DELETE', `/public/signups/${token}/entries/${aId}`, undefined, { 'X-Edit-Key': aKey });
+    expect(withdrawn.status).toBe(200);
+    expect(withdrawn.json.entries.map((e: any) => e.name)).toEqual(['Ben']);
+
+    // organiser sees full phone numbers
+    const ownerView = await call('GET', `/events/${eventId}/signup`, undefined, owner());
+    expect(ownerView.json.entries[0]).toMatchObject({ name: 'Ben', phone: '9123456789' });
+  });
+
+  it('enrols paid people in payment order and waitlists the unpaid and overflow', async () => {
+    const token = await createSheet({ capacity: 2 });
+    const enrol = (name: string, phone: string, paymentStatus: string) =>
+      call('POST', `/public/signups/${token}/entries`, { name, phone, paymentStatus });
+    const u1 = await enrol('Unpaid1', '9000000001', 'UNPAID');
+    await enrol('Paid1', '9000000002', 'PAID');
+    await enrol('Unpaid2', '9000000003', 'UNPAID');
+    let r = await enrol('Paid2', '9000000004', 'PAID');
+    const view = (j: any) => j.entries.map((e: any) => `${e.name}:${e.waitlisted ? 'W' : 'E'}`);
+    expect(view(r.json)).toEqual(['Paid1:E', 'Paid2:E', 'Unpaid1:W', 'Unpaid2:W']);
+
+    // Unpaid1 pays now: spots are full, so they wait at the head of the waitlist
+    r = await call('PATCH', `/public/signups/${token}/entries/${u1.json.entryId}`, { paymentStatus: 'PAID' }, { 'X-Edit-Key': u1.json.editKey });
+    expect(view(r.json)).toEqual(['Paid1:E', 'Paid2:E', 'Unpaid1:W', 'Unpaid2:W']);
+
+    // Paid1 is marked unpaid by the organiser: Unpaid1 takes the spot
+    const paid1 = r.json.entries.find((e: any) => e.name === 'Paid1');
+    const o = await call('PATCH', `/events/${eventId}/signup/entries/${paid1.id}`, { paymentStatus: 'UNPAID' }, owner());
+    expect(o.json.entries.map((e: any) => `${e.name}:${e.waitlisted ? 'W' : 'E'}`))
+      .toEqual(['Paid2:E', 'Unpaid1:E', 'Paid1:W', 'Unpaid2:W']); // unpaid wait in signup order
+
+    expect((await call('PATCH', `/events/${eventId}/signup/entries/${paid1.id}`, { paymentStatus: 'MAYBE' }, owner())).status).toBe(400);
+  });
+
+  it('lets only the organiser set Pay at venue, which counts as enrolled', async () => {
+    const token = await createSheet({ capacity: 1 });
+    const enrol = (name: string, phone: string, paymentStatus: string) =>
+      call('POST', `/public/signups/${token}/entries`, { name, phone, paymentStatus });
+    expect((await enrol('Ann', '9000000001', 'PAY_AT_VENUE')).status).toBe(400);
+
+    const ann = await enrol('Ann', '9000000001', 'UNPAID');
+    const bob = await enrol('Bob', '9000000002', 'UNPAID');
+    const keyHdr = { 'X-Edit-Key': ann.json.editKey };
+    expect((await call('PATCH', `/public/signups/${token}/entries/${ann.json.entryId}`, { paymentStatus: 'PAY_AT_VENUE' }, keyHdr)).status).toBe(400);
+
+    let r = await call('PATCH', `/events/${eventId}/signup/entries/${ann.json.entryId}`, { paymentStatus: 'PAY_AT_VENUE' }, owner());
+    expect(r.status).toBe(200);
+    const view = (j: any) => j.entries.map((e: any) => `${e.name}:${e.paymentStatus}:${e.waitlisted ? 'W' : 'E'}`);
+    expect(view(r.json)).toEqual(['Ann:PAY_AT_VENUE:E', 'Bob:UNPAID:W']);
+
+    // Bob pays, but the one spot is taken by Ann
+    r = await call('PATCH', `/public/signups/${token}/entries/${bob.json.entryId}`, { paymentStatus: 'PAID' }, { 'X-Edit-Key': bob.json.editKey });
+    expect(view(r.json)).toEqual(['Ann:PAY_AT_VENUE:E', 'Bob:PAID:W']);
+
+    // Ann can keep Pay at venue while editing her name, and switching to Paid keeps her spot
+    r = await call('PATCH', `/public/signups/${token}/entries/${ann.json.entryId}`, { name: 'Ann K', paymentStatus: 'PAY_AT_VENUE' }, keyHdr);
+    expect(r.status).toBe(200);
+    r = await call('PATCH', `/public/signups/${token}/entries/${ann.json.entryId}`, { paymentStatus: 'PAID' }, keyHdr);
+    expect(view(r.json)).toEqual(['Ann K:PAID:E', 'Bob:PAID:W']);
+  });
+
+  it('blocks changes when closed', async () => {
+    const token = await createSheet();
+    const two = await call('POST', `/public/signups/${token}/entries`, { name: 'Two', phone: '9000000002' });
+
+    await call('PUT', `/events/${eventId}/signup`, { open: false }, owner());
+    const closed = await call('POST', `/public/signups/${token}/entries`, { name: 'Three', phone: '9000000003' });
+    expect(closed.status).toBe(403);
+    const edit = await call('PATCH', `/public/signups/${token}/entries/${two.json.entryId}`, { name: 'Two B' }, { 'X-Edit-Key': two.json.editKey });
+    expect(edit.status).toBe(403);
+  });
+
+  it('refreshing the link invalidates the old one', async () => {
+    const token = await createSheet();
+    const r = await call('POST', `/events/${eventId}/signup/refresh-link`, undefined, owner());
+    expect(r.json.sheet.token).not.toBe(token);
+    expect((await call('GET', `/public/signups/${token}`)).status).toBe(404);
+    expect((await call('GET', `/public/signups/${r.json.sheet.token}`)).status).toBe(200);
+  });
+
+  it('adds confirmed enrolments to the event as players', async () => {
+    const token = await createSheet({ capacity: 2 });
+    for (const [name, phone, paymentStatus] of [['Asha', '9000000001', 'PAID'], ['Ben', '9000000002', 'PAID'], ['Cara', '9000000003', 'UNPAID']]) {
+      await call('POST', `/public/signups/${token}/entries`, { name, phone, paymentStatus });
+    }
+    const r = await call('POST', `/events/${eventId}/signup/import`, {}, owner());
+    expect(r.status).toBe(200);
+    expect(r.json.added).toEqual(['Asha', 'Ben']);
+    expect(db.getEvent(eventId)!.players.size).toBe(2);
+    expect(r.json.entries.map((e: any) => e.inEvent)).toEqual([true, true, false]);
+
+    const again = await call('POST', `/events/${eventId}/signup/import`, { includeWaitlist: true }, owner());
+    expect(again.json.added).toEqual(['Cara']);
+  });
+
+  it('shows players added on the event page, waitlisted until marked paid', async () => {
+    const event = db.getEvent(eventId)!;
+    const dev = await db.createPlayer('Dev', ownerId);
+    const eli = await db.createPlayer('Eli', ownerId);
+    event.addPlayer(dev);
+    event.addPlayer(eli);
+    const token = await createSheet({ capacity: 2 });
+    await call('POST', `/public/signups/${token}/entries`, { name: 'Asha', phone: '9000000001', paymentStatus: 'PAID' });
+    const row = (e: any) => `${e.name}:${e.waitlisted ? 'W' : 'E'}${e.addedByOrganizer ? ':org' : ''}`;
+    let pub = await call('GET', `/public/signups/${token}`);
+    expect(pub.json.entries.map(row)).toEqual(['Asha:E', 'Dev:W:org', 'Eli:W:org']);
+
+    // Eli also enrols through the link: the signup replaces the organiser row, no duplicate
+    await call('POST', `/public/signups/${token}/entries`, { name: 'eli', phone: '9000000002', paymentStatus: 'UNPAID' });
+    pub = await call('GET', `/public/signups/${token}`);
+    expect(pub.json.entries.map(row)).toEqual(['Asha:E', 'Dev:W:org', 'eli:W']);
+    expect(pub.json.entries.find((e: any) => e.name === 'Dev').phone).toBe('');
+
+    // organiser marks Dev paid -> enrolled
+    const devEntry = pub.json.entries.find((e: any) => e.name === 'Dev');
+    const paid = await call('PATCH', `/events/${eventId}/signup/entries/${devEntry.id}`, { paymentStatus: 'PAID' }, owner());
+    expect(paid.json.entries.map(row)).toEqual(['Asha:E', 'Dev:E:org', 'eli:W']);
+
+    // cannot be removed from the sheet, only from the event
+    expect((await call('DELETE', `/events/${eventId}/signup/entries/${devEntry.id}`, undefined, owner())).status).toBe(400);
+    event.removePlayer(dev.id);
+    pub = await call('GET', `/public/signups/${token}`);
+    expect(pub.json.entries.map(row)).toEqual(['Asha:E', 'eli:W']);
+  });
+
+  it('removes the sheet when the event is deleted', async () => {
+    const token = await createSheet();
+    await db.deleteEvent(eventId);
+    expect((await call('GET', `/public/signups/${token}`)).status).toBe(404);
+  });
+});

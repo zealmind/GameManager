@@ -1,0 +1,422 @@
+(function () {
+    'use strict';
+
+    const API_BASE = (window.__API_BASE__ && window.__API_BASE__.replace(/\/$/, '')) || window.location.origin;
+    const token = new URLSearchParams(window.location.search).get('s') || '';
+    const root = document.getElementById('signup-app');
+    const KEYS_STORAGE = `gm_signup_${token}`;
+    const LAST_ME_STORAGE = 'gm_signup_last_me';
+
+    const PAYMENT_LABELS = { PAID: 'Paid', UNPAID: 'Not paid yet', PAY_AT_VENUE: 'Pay at venue' };
+
+    let state = null; // { sheet, entries }
+    let editingId = null;
+    let busy = false;
+
+    // ---------- storage (per device) ----------
+
+    function readKeys() {
+        try {
+            const parsed = JSON.parse(localStorage.getItem(KEYS_STORAGE) || '[]');
+            return Array.isArray(parsed) ? parsed.filter(k => k && k.id && k.key) : [];
+        } catch { return []; }
+    }
+    function writeKeys(keys) {
+        try { localStorage.setItem(KEYS_STORAGE, JSON.stringify(keys)); } catch {}
+    }
+    function keyFor(id) {
+        const found = readKeys().find(k => k.id === id);
+        return found ? found.key : '';
+    }
+    function readLastMe() {
+        try { return JSON.parse(localStorage.getItem(LAST_ME_STORAGE) || 'null'); } catch { return null; }
+    }
+    function writeLastMe(name, phone) {
+        try { localStorage.setItem(LAST_ME_STORAGE, JSON.stringify({ name, phone })); } catch {}
+    }
+
+    // ---------- api ----------
+
+    async function api(path, { method = 'GET', body, editKey, timeoutMs = 15000 } = {}) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const headers = { 'Content-Type': 'application/json' };
+        const keys = readKeys();
+        if (keys.length) headers['X-Edit-Keys'] = keys.map(k => `${k.id}:${k.key}`).join(',');
+        if (editKey) headers['X-Edit-Key'] = editKey;
+        try {
+            const res = await fetch(`${API_BASE}/public/signups/${encodeURIComponent(token)}${path}`, {
+                method, headers, signal: controller.signal,
+                body: body === undefined ? undefined : JSON.stringify(body),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                const err = new Error(json.error || `Request failed (${res.status})`);
+                err.status = res.status;
+                throw err;
+            }
+            return json;
+        } catch (err) {
+            if (err.name === 'AbortError') throw new Error('The server took too long to respond. Please try again.');
+            throw err;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    // ---------- formatting ----------
+
+    function esc(str) {
+        return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function formatDate(ymd) {
+        if (!ymd) return '';
+        const [y, m, d] = ymd.split('-').map(Number);
+        const date = new Date(y, m - 1, d);
+        return date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    }
+    function formatTime(hm) {
+        if (!hm) return '';
+        const [h, m] = hm.split(':').map(Number);
+        const date = new Date(2000, 0, 1, h, m);
+        return date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    }
+
+    const ICONS = {
+        calendar: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+        clock: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+        format: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><circle cx="17" cy="10" r="2.5"/><path d="M3 20v-1a5 5 0 0 1 10 0v1M14 20v-.5a3.5 3.5 0 0 1 7 0v.5"/></svg>',
+        fee: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg>',
+    };
+
+    function toast(msg) {
+        const el = document.createElement('div');
+        el.className = 'su-toast';
+        el.setAttribute('role', 'status');
+        el.textContent = msg;
+        document.body.appendChild(el);
+        setTimeout(() => el.remove(), 2600);
+    }
+
+    // ---------- rendering ----------
+
+    function paymentChoices(name, selected) {
+        return `<fieldset class="su-seg" role="radiogroup" aria-label="Payment status">
+            ${['PAID', 'UNPAID', ...(selected === 'PAY_AT_VENUE' ? ['PAY_AT_VENUE'] : [])].map(v => `
+                <input type="radio" id="${name}-${v}" name="${name}" value="${v}" ${v === selected ? 'checked' : ''}>
+                <label for="${name}-${v}">${PAYMENT_LABELS[v]}</label>`).join('')}
+        </fieldset>`;
+    }
+
+    function renderHero(sheet) {
+        const facts = [];
+        if (sheet.date) facts.push(`<div class="su-fact">${ICONS.calendar}<strong>${esc(formatDate(sheet.date))}</strong></div>`);
+        if (sheet.time) facts.push(`<div class="su-fact">${ICONS.clock}<span>${esc(formatTime(sheet.time))}</span></div>`);
+        if (sheet.format) facts.push(`<div class="su-fact">${ICONS.format}<span>${esc(sheet.format)}</span></div>`);
+        if (sheet.fee) facts.push(`<div class="su-fact">${ICONS.fee}<span>${esc(sheet.fee)}</span></div>`);
+        return `<section class="su-card su-hero">
+            <h1>${esc(sheet.title)}</h1>
+            ${facts.length ? `<div class="su-facts">${facts.join('')}</div>` : ''}
+            ${sheet.details ? `<div class="su-details">${esc(sheet.details)}</div>` : ''}
+        </section>`;
+    }
+
+    function renderPayment(sheet) {
+        if (!sheet.hasPaymentQr && !sheet.paymentInfo) return '';
+        const qrSrc = `${API_BASE}/public/signups/${encodeURIComponent(token)}/qr?v=${encodeURIComponent(sheet.qrVersion)}`;
+        return `<section class="su-card">
+            <h2>Payment</h2>
+            <div class="su-pay">
+                ${sheet.hasPaymentQr ? `<button type="button" class="su-qr-btn" id="su-qr" aria-label="Enlarge payment QR code"><img src="${qrSrc}" alt="Payment QR code"></button>
+                    <div class="su-hint">Scan with any payment app · tap to enlarge</div>` : ''}
+                ${sheet.paymentInfo ? `<div class="su-pay-info">${esc(sheet.paymentInfo)}</div>` : ''}
+            </div>
+        </section>`;
+    }
+
+    function renderEnrolForm(sheet) {
+        if (!sheet.open) return '';
+        const mineCount = state.entries.filter(e => e.mine).length;
+        const last = mineCount === 0 ? readLastMe() : null;
+        const full = sheet.capacity && state.entries.filter(e => !e.waitlisted).length >= sheet.capacity;
+        const spotsNote = full
+            ? 'All spots are taken — new enrolments join the waitlist.'
+            : 'Your spot is confirmed once you have paid. Until then you are on the waitlist.';
+        return `<section class="su-card" id="su-enrol">
+            <h2>${mineCount ? 'Enrol someone else' : 'Enrol'}</h2>
+            ${full ? `<div class="su-banner">${spotsNote}</div>` : ''}
+            <form id="su-form" novalidate>
+                <div class="su-field">
+                    <label for="su-name">Name</label>
+                    <input id="su-name" name="name" autocomplete="name" maxlength="60" required value="${esc(last?.name || '')}">
+                </div>
+                <div class="su-field">
+                    <label for="su-phone">Phone number</label>
+                    <input id="su-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required value="${esc(last?.phone || '')}">
+                </div>
+                <div class="su-field">
+                    <span class="su-legend">Payment</span>
+                    ${paymentChoices('su-pay', 'UNPAID')}
+                    ${full ? '' : `<p class="su-hint su-pay-note">${spotsNote}</p>`}
+                </div>
+                <div class="su-error" id="su-form-error" hidden></div>
+                <button type="submit" class="su-btn">Enrol</button>
+            </form>
+        </section>`;
+    }
+
+    function renderMine(sheet) {
+        const mine = state.entries.filter(e => e.mine);
+        if (!mine.length) return '';
+        const enrolledPos = new Map(state.entries.filter(e => !e.waitlisted).map((e, i) => [e.id, i + 1]));
+        const waitPos = new Map(state.entries.filter(e => e.waitlisted).map((e, i) => [e.id, i + 1]));
+        const standing = (e) => {
+            if (!e.waitlisted) return `Enrolled · spot #${enrolledPos.get(e.id)}`;
+            if (e.paymentStatus !== 'PAID') return `Waitlist #${waitPos.get(e.id)} · pay to confirm your spot`;
+            return `Waitlist #${waitPos.get(e.id)} · all spots are taken`;
+        };
+        return `<section class="su-card">
+            <h2>Your enrolment${mine.length > 1 ? 's' : ''}</h2>
+            ${mine.map(e => editingId === e.id ? `
+                <form class="su-mine" data-edit-form="${esc(e.id)}" novalidate>
+                    <div class="su-field"><label for="su-ename">Name</label>
+                        <input id="su-ename" name="name" autocomplete="name" maxlength="60" value="${esc(e.name)}"></div>
+                    <div class="su-field"><label for="su-ephone">Phone number</label>
+                        <input id="su-ephone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" value="${esc(e.phone)}"></div>
+                    <div class="su-field"><span class="su-legend">Payment</span>${paymentChoices('su-epay', e.paymentStatus)}</div>
+                    <div class="su-error" id="su-edit-error" hidden></div>
+                    <div class="su-btn-row">
+                        <button type="button" class="su-btn su-btn-secondary" data-cancel-edit>Cancel</button>
+                        <button type="submit" class="su-btn">Save</button>
+                    </div>
+                </form>` : `
+                <div class="su-mine">
+                    <div class="su-mine-head">
+                        <div class="su-who">
+                            <div class="su-name">${esc(e.name)}</div>
+                            <div class="su-phone">${esc(e.phone)}</div>
+                            <div class="su-standing${e.waitlisted ? ' is-waitlisted' : ''}">${esc(standing(e))}</div>
+                        </div>
+                        <span class="su-pill su-pill-${e.paymentStatus}">${PAYMENT_LABELS[e.paymentStatus]}</span>
+                    </div>
+                    ${sheet.open ? `<div class="su-mine-actions">
+                        ${e.paymentStatus !== 'PAID' ? `<button type="button" class="su-link-btn" data-mark-paid="${esc(e.id)}">I've paid</button>` : ''}
+                        <button type="button" class="su-link-btn" data-edit="${esc(e.id)}">Edit</button>
+                        <button type="button" class="su-link-btn su-btn-danger-text" data-withdraw="${esc(e.id)}">Withdraw</button>
+                    </div>` : ''}
+                </div>`).join('')}
+        </section>`;
+    }
+
+    function rowHtml(e, n) {
+        return `<li class="su-row">
+            <span class="su-num">${n}</span>
+            <div class="su-who">
+                <div class="su-name">${esc(e.name)}${e.mine ? '<span class="su-you">YOU</span>' : ''}</div>
+                <div class="su-phone">${e.addedByOrganizer ? 'Added by organiser' : esc(e.phone)}</div>
+            </div>
+            <span class="su-pill su-pill-${e.paymentStatus}">${PAYMENT_LABELS[e.paymentStatus]}</span>
+        </li>`;
+    }
+
+    function renderList(sheet) {
+        const confirmed = state.entries.filter(e => !e.waitlisted);
+        const waitlist = state.entries.filter(e => e.waitlisted);
+        const count = sheet.capacity ? `${confirmed.length} / ${sheet.capacity}` : `${confirmed.length}`;
+        return `<section class="su-card">
+            <h2>Enrolled <span class="su-count">${count}</span></h2>
+            ${confirmed.length ? `<ul class="su-list">${confirmed.map((e, i) => rowHtml(e, i + 1)).join('')}</ul>`
+                : '<p class="su-empty">No one has paid yet. Paid players appear here.</p>'}
+        </section>
+        ${waitlist.length ? `<section class="su-card">
+            <h2>Waitlist <span class="su-count">${waitlist.length}</span></h2>
+            <ul class="su-list">${waitlist.map((e, i) => rowHtml(e, i + 1)).join('')}</ul>
+        </section>` : ''}`;
+    }
+
+    function render() {
+        const { sheet } = state;
+        document.title = `${sheet.title} · Signup`;
+        // Keep any half-typed enrolment across background refreshes.
+        const draft = captureDraft();
+        root.innerHTML = `
+            ${renderHero(sheet)}
+            ${sheet.open ? '' : `<div class="su-banner" role="status">${esc(sheet.closedReason || 'Signups are closed.')}</div>`}
+            ${renderMine(sheet)}
+            ${renderPayment(sheet)}
+            ${renderEnrolForm(sheet)}
+            ${renderList(sheet)}
+            <p class="su-footer">Only the organiser sees full phone numbers.<br>You can edit enrolments made from this device.</p>`;
+        restoreDraft(draft);
+        bind();
+    }
+
+    function captureDraft() {
+        const form = document.getElementById('su-form');
+        if (!form) return null;
+        const fd = new FormData(form);
+        return { name: fd.get('name'), phone: fd.get('phone'), pay: fd.get('su-pay'), focus: document.activeElement?.id };
+    }
+    function restoreDraft(draft) {
+        const form = document.getElementById('su-form');
+        if (!draft || !form) return;
+        if (draft.name) form.elements.name.value = draft.name;
+        if (draft.phone) form.elements.phone.value = draft.phone;
+        if (draft.pay) {
+            const radio = document.getElementById(`su-pay-${draft.pay}`);
+            if (radio) radio.checked = true;
+        }
+        if (draft.focus) document.getElementById(draft.focus)?.focus();
+    }
+
+    function showFieldError(id, message) {
+        const el = document.getElementById(id);
+        if (!el) return toast(message);
+        el.textContent = message;
+        el.hidden = false;
+    }
+
+    function setBusy(btn, label) {
+        busy = true;
+        if (btn) { btn.disabled = true; btn.dataset.label = btn.textContent; btn.textContent = label; }
+        return () => {
+            busy = false;
+            if (btn && document.body.contains(btn)) { btn.disabled = false; btn.textContent = btn.dataset.label; }
+        };
+    }
+
+    function bind() {
+        document.getElementById('su-qr')?.addEventListener('click', () => {
+            const img = document.querySelector('#su-qr img');
+            const zoom = document.createElement('div');
+            zoom.className = 'su-zoom';
+            zoom.setAttribute('role', 'dialog');
+            zoom.setAttribute('aria-label', 'Payment QR code');
+            zoom.innerHTML = `<img src="${img.src}" alt="Payment QR code">`;
+            zoom.addEventListener('click', () => zoom.remove());
+            document.body.appendChild(zoom);
+        });
+
+        document.getElementById('su-form')?.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            if (busy) return;
+            const form = ev.target;
+            const fd = new FormData(form);
+            const body = { name: String(fd.get('name') || '').trim(), phone: String(fd.get('phone') || '').trim(), paymentStatus: fd.get('su-pay') };
+            if (!body.name) return showFieldError('su-form-error', 'Please enter your name.');
+            if (body.phone.replace(/\D/g, '').length < 7) return showFieldError('su-form-error', 'Please enter a valid phone number.');
+            const done = setBusy(form.querySelector('button[type=submit]'), 'Enrolling…');
+            try {
+                const res = await api('/entries', { method: 'POST', body });
+                writeKeys([...readKeys(), { id: res.entryId, key: res.editKey }]);
+                writeLastMe(body.name, body.phone);
+                state = { sheet: res.sheet, entries: res.entries };
+                form.reset();
+                done();
+                render();
+                const me = state.entries.find(e => e.id === res.entryId);
+                toast(!me?.waitlisted ? `${body.name} is enrolled!`
+                    : me.paymentStatus === 'PAID' ? `${body.name} is on the waitlist — all spots are taken`
+                    : `${body.name} is on the waitlist — pay to confirm the spot`);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            } catch (err) {
+                done();
+                showFieldError('su-form-error', err.message);
+            }
+        });
+
+        root.querySelectorAll('[data-edit]').forEach(btn => btn.addEventListener('click', () => {
+            editingId = btn.dataset.edit;
+            render();
+            document.getElementById('su-ename')?.focus();
+        }));
+        root.querySelector('[data-cancel-edit]')?.addEventListener('click', () => { editingId = null; render(); });
+
+        root.querySelector('[data-edit-form]')?.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            if (busy) return;
+            const form = ev.target;
+            const id = form.dataset.editForm;
+            const fd = new FormData(form);
+            const body = { name: String(fd.get('name') || '').trim(), phone: String(fd.get('phone') || '').trim(), paymentStatus: fd.get('su-epay') };
+            const done = setBusy(form.querySelector('button[type=submit]'), 'Saving…');
+            try {
+                const res = await api(`/entries/${encodeURIComponent(id)}`, { method: 'PATCH', body, editKey: keyFor(id) });
+                state = res;
+                editingId = null;
+                done();
+                render();
+                toast('Enrolment updated');
+            } catch (err) {
+                done();
+                showFieldError('su-edit-error', err.message);
+            }
+        });
+
+        root.querySelectorAll('[data-mark-paid]').forEach(btn => btn.addEventListener('click', async () => {
+            if (busy) return;
+            const id = btn.dataset.markPaid;
+            const done = setBusy(btn, 'Saving…');
+            try {
+                state = await api(`/entries/${encodeURIComponent(id)}`, { method: 'PATCH', body: { paymentStatus: 'PAID' }, editKey: keyFor(id) });
+                done();
+                render();
+                toast(state.entries.find(e => e.id === id)?.waitlisted ? 'Marked as paid — all spots are taken, you are on the waitlist' : 'Marked as paid — you are enrolled!');
+            } catch (err) { done(); toast(err.message); }
+        }));
+
+        root.querySelectorAll('[data-withdraw]').forEach(btn => btn.addEventListener('click', async () => {
+            if (busy) return;
+            const id = btn.dataset.withdraw;
+            const entry = state.entries.find(e => e.id === id);
+            if (!confirm(`Withdraw ${entry ? entry.name : 'this enrolment'}?`)) return;
+            const done = setBusy(btn, 'Withdrawing…');
+            try {
+                state = await api(`/entries/${encodeURIComponent(id)}`, { method: 'DELETE', editKey: keyFor(id) });
+                writeKeys(readKeys().filter(k => k.id !== id));
+                done();
+                render();
+                toast('Enrolment withdrawn');
+            } catch (err) { done(); toast(err.message); }
+        }));
+    }
+
+    function renderFatal(title, message) {
+        root.innerHTML = `<div class="su-error-state"><h1>${esc(title)}</h1><p>${esc(message)}</p></div>`;
+    }
+
+    // ---------- load & refresh ----------
+
+    async function initialLoad() {
+        if (!token) return renderFatal('Link incomplete', 'This signup link is missing its code. Ask the organiser to share it again.');
+        const text = document.getElementById('su-loading-text');
+        // The server may need to wake up (cold start), so allow a few long attempts.
+        for (let attempt = 1; attempt <= 4; attempt++) {
+            try {
+                state = await api('', { timeoutMs: 30000 });
+                editingId = null;
+                render();
+                return;
+            } catch (err) {
+                if (err.status === 404) return renderFatal('Signup link not found', err.message);
+                if (attempt === 4) return renderFatal('Could not load', 'The server is not responding. Please try again in a minute.');
+                if (text) text.textContent = 'Waking up the server…';
+                await new Promise(r => setTimeout(r, 2000));
+            }
+        }
+    }
+
+    async function refresh() {
+        if (!state || busy || editingId || document.hidden) return;
+        const active = document.activeElement;
+        if (active && active.closest && active.closest('form')) return; // don't disturb typing
+        try {
+            state = await api('');
+            render();
+        } catch { /* keep showing the last good state */ }
+    }
+
+    setInterval(refresh, 30000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+    initialLoad();
+})();

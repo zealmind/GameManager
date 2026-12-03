@@ -5,6 +5,7 @@ import playerRoutes from './routes/playerRoutes';
 import gameRoutes from './routes/gameRoutes';
 import authRoutes from './routes/authRoutes';
 import kocRoutes from './routes/kocRoutes';
+import signupRoutes, { publicSignupRoutes } from './routes/signupRoutes';
 import path from 'node:path';
 
 import { Database } from './storage/Database';
@@ -12,7 +13,8 @@ import { Database } from './storage/Database';
 const app = express();
 const PORT = process.env.PORT || 0;
 
-app.use(express.json());
+// 1mb allows a payment QR image on the signup sheet
+app.use(express.json({ limit: '1mb' }));
 app.use(cors());
 
 // Public token resolution
@@ -29,6 +31,9 @@ app.get('/share/:token', (req, res) => {
     res.status(500).json({ error: 'Internal server error' });
   }
 });
+
+// Public signup sheet (no login)
+app.use('/public/signups', publicSignupRoutes);
 
 // Serve static frontend
 app.use(express.static(path.join(process.cwd(), 'public')));
@@ -83,6 +88,7 @@ app.use('/players', playerRoutes);
 app.use('/events', playerRoutes);
 app.use('/events', gameRoutes);
 app.use('/events', kocRoutes);
+app.use('/events', signupRoutes);
 
 // Serve app shell for SPA routes (skip if it looks like an asset request)
 app.get('*', (req, res) => {

@@ -1,0 +1,35 @@
+# Event Signup Sheet
+
+A public link where people enrol for an event — no login needed.
+
+## Organiser (event owner or moderator)
+
+- Event header → clipboard icon → **Signup sheet**.
+- Fields: title (defaults to event name), date, time, format (defaults to event format), details, fee, spots (optional capacity), payment QR image (optional), payment note (optional, e.g. UPI ID), accepting signups on/off.
+- Copy / Share / Open the link; **Make a new link** revokes the old one.
+- Enrolment list with full phone numbers (tap to call), payment status dropdown (Paid / Pay at venue / Not paid), remove.
+- **Pay at venue** is organiser-only and counts as enrolled, like Paid. Switching between Paid and Pay at venue keeps the spot. Visitors can't choose it, but can keep it when editing their own entry.
+- **Add N enrolled to event players** (owner only; not for fixed-partner events or a started King of the Courts event): matches the owner's players by name, creates the missing ones, skips anyone already in the event. Waitlisted people are added only through a separate button.
+- **Players added on the event page appear on the sheet** as Not paid (so on the Waitlist) until the organiser marks them Paid. They are synced whenever the sheet is viewed: matched to an existing entry by name, renamed with the player, and removed when the player leaves the event (they can't be removed from the sheet directly). If one of them later enrols through the link, the signup replaces their row and keeps a Paid mark. They show "Added by organiser" in place of a phone number.
+- Deleting the event deletes its signup sheet.
+
+## Public page — `signup.html?s=<token>`
+
+- Shows title, date, time, format, fee, details, payment QR (tap to enlarge) and payment note.
+- Enrol with name, phone and payment status: Paid / Not paid yet.
+- **Paid = Enrolled, not paid = Waitlist.** Enrolled is ordered by when each person was marked paid, up to the spot limit. Paid people beyond the limit wait first (in payment order), then unpaid people (in signup order). Marking someone unpaid moves them back to the waitlist.
+- Shows the Enrolled and Waitlist lists; other people's phones are masked (`•••• 210`).
+- Edit, withdraw or mark "I've paid" (self-reported; the organiser can set it back to Not paid) for enrolments **made from the same device**: each enrolment returns a secret edit key kept in the browser's localStorage, and only its hash is stored on the server. A different device or cleared browser data cannot edit; the organiser can.
+- Closed sheet or ended event → read-only.
+- Duplicate name + phone on one sheet is rejected. Max 500 entries per sheet.
+
+## Implementation
+
+- `src/models/SignupSheet.ts` — types, validation, phone normalise/mask, waitlist ordering.
+- `src/storage/SignupStore.ts` — in-memory + write-through; tables `signup_sheets`, `signup_entries`; initialised from `Database.init`.
+- `src/routes/signupRoutes.ts`
+  - Organiser, under `/events/:eventId/signup`: `GET`, `PUT` (create/update), `DELETE`, `POST refresh-link`, `PATCH|DELETE entries/:entryId`, `POST import`.
+  - Public, under `/public/signups/:token`: `GET` (header `X-Edit-Keys: id:key,…` reveals own entries), `GET qr`, `POST entries`, `PATCH|DELETE entries/:entryId` (header `X-Edit-Key`).
+- JSON body limit raised to 1 MB for the QR image (resized client-side to ≤800 px).
+- Frontend: `public/signup.html|js|css` (standalone page), organiser modal `openSignupSheetModal` in `public/app.js`.
+- Tests: `src/__tests__/signupSheet.test.ts`.

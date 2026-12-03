@@ -1890,7 +1890,20 @@ async function loadEventDetail(eventId, fromShare = false, options = {}) {
                         <line x1="12" y1="15" x2="12" y2="3"/>
                     </svg>
                 </button>` : '';
-            actionsEl.innerHTML = `${settingsBtn}${ownerBtns}`;
+            const canManageSignup = accessMode === 'moderator' || event.ownerId === (currentUser?.id || '');
+            const signupBtn = canManageSignup ? `
+                <button type="button" class="action-icon-btn" id="signup-sheet-btn" title="Signup sheet" aria-label="Signup sheet">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="5" y="4" width="14" height="17" rx="2"/>
+                        <path d="M9 4V3h6v1"/>
+                        <path d="M9 10l1.5 1.5L13 9"/>
+                        <path d="M9 16h6"/>
+                    </svg>
+                </button>` : '';
+            actionsEl.innerHTML = `${signupBtn}${settingsBtn}${ownerBtns}`;
+            document.getElementById('signup-sheet-btn')?.addEventListener('click', () => {
+                openSignupSheetModal(event, { onPlayersAdded: () => loadEventDetail(eventId) });
+            });
             document.getElementById('edit-event-settings-action')?.addEventListener('click', () => {
                 openEditEventSettingsModal(event, { onSaved: () => loadEventDetail(eventId) });
             });
@@ -4139,14 +4152,27 @@ function openAddPlayersModal(eventId, selectedIds) {
         ) || null;
     }
 
-    function hasNoMatch(query) {
-        if (!query) return false;
-        return allPlayers.filter(p => playerMatchesQuery(p, query)).length === 0;
+    // Offer "create new" whenever the typed text isn't exactly an existing player,
+    // even if it partly matches one (e.g. "Ramesh" vs "Ramesh Ganesan").
+    function canCreateFromQuery(query) {
+        return !!query && !findExactPlayerMatch(query);
     }
 
     function updateCreateBtn() {
         const btn = document.getElementById('create-player-inline-btn');
-        if (btn) btn.style.display = searchQuery && hasNoMatch(searchQuery) ? '' : 'none';
+        if (btn) btn.style.display = canCreateFromQuery(searchQuery) ? '' : 'none';
+    }
+
+    function createNewRowHtml() {
+        if (!canCreateFromQuery(searchQuery)) return '';
+        return `<button type="button" class="player-create-row" id="create-player-row-btn">
+                <span class="player-create-plus" aria-hidden="true">+</span>
+                <span>Add <strong>${escapeHtml(searchQuery)}</strong> as a new player</span>
+            </button>`;
+    }
+
+    function bindCreateRow(container) {
+        container.querySelector('#create-player-row-btn')?.addEventListener('click', openCreatePlayerDialog);
     }
 
     function renderPlayerCheckboxes() {
@@ -4158,11 +4184,12 @@ function openAddPlayersModal(eventId, selectedIds) {
             return;
         }
         if (!filtered.length) {
-            container.innerHTML = '<div class="text-muted">No matching players. Press Enter or tap <strong>+</strong> to create a new one.</div>';
+            container.innerHTML = `<div class="text-muted">No matching players.</div>${createNewRowHtml()}`;
+            bindCreateRow(container);
             updateCreateBtn();
             return;
         }
-        container.innerHTML = filtered.map(p => `
+        container.innerHTML = createNewRowHtml() + filtered.map(p => `
             <label class="player-checkbox-row">
                 <input type="checkbox" value="${p.id}" ${selected.has(p.id) ? 'checked' : ''}>
                 <span>${escapeHtml(withDuprId(p.name, p))}</span>
@@ -4174,6 +4201,7 @@ function openAddPlayersModal(eventId, selectedIds) {
                 else selected.delete(e.target.value);
             });
         });
+        bindCreateRow(container);
         updateCreateBtn();
     }
 
@@ -4395,7 +4423,15 @@ function openAddTeamsModal(eventId) {
             .filter(p => !registeredIds.has(p.id) && !taken.has(p.id) && playerMatchesQuery(p, query))
             .sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }));
 
-        createBtn.style.display = query && available.length === 0 && !findExactPlayerMatch(query) ? '' : 'none';
+        // Offer "create new" whenever the text isn't exactly an existing player, even on partial matches.
+        const canCreate = !!query && !findExactPlayerMatch(query);
+        createBtn.style.display = canCreate ? '' : 'none';
+        const createRow = canCreate
+            ? `<button type="button" class="player-create-row" id="team-create-row-btn">
+                    <span class="player-create-plus" aria-hidden="true">+</span>
+                    <span>Add <strong>${escapeHtml(query)}</strong> as a new player</span>
+                </button>`
+            : '';
 
         if (!allPlayers.length) {
             listEl.innerHTML = '<div class="team-player-empty">No players yet. Type a name and press Enter or tap <strong>+</strong> to create one.</div>';
@@ -4407,11 +4443,12 @@ function openAddTeamsModal(eventId) {
                 : (taken.size === 2
                     ? 'Pair is full. Remove a player above to change it.'
                     : 'No available players. Everyone is already on a team.');
-            listEl.innerHTML = `<div class="team-player-empty">${emptyMsg}</div>`;
+            listEl.innerHTML = `<div class="team-player-empty">${emptyMsg}</div>${createRow}`;
+            listEl.querySelector('#team-create-row-btn')?.addEventListener('click', openCreatePlayerDialog);
             return;
         }
 
-        listEl.innerHTML = available.map(p =>
+        listEl.innerHTML = createRow + available.map(p =>
             `<button type="button" class="team-player-option" data-player-id="${p.id}">${escapeHtml(withDuprId(p.name, p))}</button>`
         ).join('');
         listEl.querySelectorAll('.team-player-option').forEach(btn => {
@@ -4420,6 +4457,7 @@ function openAddTeamsModal(eventId) {
                 selectPlayer(player);
             });
         });
+        listEl.querySelector('#team-create-row-btn')?.addEventListener('click', openCreatePlayerDialog);
     }
 
     function renderAll() {
@@ -5346,6 +5384,341 @@ function openShareModal(eventId, permission) {
 function closeShareModal() {
     const overlay = document.getElementById('share-modal');
     if (overlay) overlay.classList.remove('active');
+}
+
+// ---------------------------------------------------------------------------
+// Signup sheet (organiser side). The public page is signup.html.
+// ---------------------------------------------------------------------------
+
+const SIGNUP_PAYMENT_LABELS = { PAID: 'Paid', PAY_AT_VENUE: 'Pay at venue', UNPAID: 'Not paid' };
+
+function buildSignupLink(token) {
+    return `${window.location.origin}/signup.html?s=${encodeURIComponent(token)}`;
+}
+
+function signupQrUrl(sheet) {
+    return `${API_BASE}/public/signups/${encodeURIComponent(sheet.token)}/qr?v=${encodeURIComponent(sheet.qrVersion || '')}`;
+}
+
+/** Downscale an uploaded QR image so it stays small but crisp. Resolves to a data URL. */
+function readQrImageFile(file) {
+    return new Promise((resolve, reject) => {
+        if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
+            reject(new Error('Choose a PNG, JPEG or WebP image'));
+            return;
+        }
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Could not read the image'));
+        reader.onload = () => {
+            const img = new Image();
+            img.onerror = () => reject(new Error('Could not read the image'));
+            img.onload = () => {
+                const max = 800;
+                const scale = Math.min(1, max / Math.max(img.width, img.height));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(img.width * scale));
+                canvas.height = Math.max(1, Math.round(img.height * scale));
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#fff';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.imageSmoothingEnabled = scale < 1;
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                let url = canvas.toDataURL('image/png');
+                if (url.length > 600000) url = canvas.toDataURL('image/jpeg', 0.92);
+                if (url.length > 690000) {
+                    reject(new Error('Image is too large — try a smaller screenshot of the QR code'));
+                    return;
+                }
+                resolve(url);
+            };
+            img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+    });
+}
+
+function openSignupSheetModal(event, { onPlayersAdded } = {}) {
+    const eventId = event.id;
+    const isOwner = !!(currentUser && event.ownerId === currentUser.id);
+    const canImport = isOwner && !isFixedPartnerEvent(event) && !event.endedAt
+        && !(isKocEvent(event) && event.startedAt);
+    let data = null;        // { sheet, entries }
+    let editing = false;    // showing the details form
+    let pendingQr;          // undefined = unchanged, null = remove, string = new data URL
+
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay active';
+    overlay.innerHTML = `
+        <div class="modal signup-modal" role="dialog" aria-modal="true" aria-labelledby="signup-modal-title">
+            <div class="modal-header">
+                <div class="modal-title" id="signup-modal-title">Signup sheet</div>
+                <button type="button" class="modal-close" aria-label="Close">&times;</button>
+            </div>
+            <div id="signup-modal-body"><p class="text-muted">Loading…</p></div>
+        </div>`;
+    document.body.appendChild(overlay);
+    const body = overlay.querySelector('#signup-modal-body');
+    const close = () => overlay.remove();
+    overlay.querySelector('.modal-close').addEventListener('click', close);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+
+    const endpoint = (path = '') => `${API_BASE}/events/${eventId}/signup${path}`;
+
+    function renderForm() {
+        const sheet = data.sheet || {
+            title: event.name, date: '', time: '', format: getEventFormatLabel(event) === 'Rotating' ? 'Rotating Doubles' : getEventFormatLabel(event),
+            details: '', fee: '', paymentInfo: '', hasPaymentQr: false, capacity: null, openSetting: true,
+        };
+        const qrPreview = pendingQr === undefined ? (sheet.hasPaymentQr ? signupQrUrl(sheet) : '') : (pendingQr || '');
+        body.innerHTML = `
+            <form id="signup-sheet-form" novalidate>
+                <div class="form-group"><label for="su-title">Event title</label>
+                    <input id="su-title" name="title" maxlength="120" required value="${escapeHtml(sheet.title)}"></div>
+                <div class="signup-form-row">
+                    <div class="form-group"><label for="su-date">Date</label>
+                        <input id="su-date" name="date" type="date" value="${escapeHtml(sheet.date)}"></div>
+                    <div class="form-group"><label for="su-time">Time</label>
+                        <input id="su-time" name="time" type="time" value="${escapeHtml(sheet.time)}"></div>
+                </div>
+                <div class="form-group"><label for="su-format">Format</label>
+                    <input id="su-format" name="format" maxlength="120" value="${escapeHtml(sheet.format)}" placeholder="e.g. Rotating Doubles, 3 courts"></div>
+                <div class="form-group"><label for="su-details">Details <span class="text-muted">(optional)</span></label>
+                    <textarea id="su-details" name="details" rows="3" maxlength="2000" placeholder="Venue, level, what to bring…">${escapeHtml(sheet.details)}</textarea></div>
+                <div class="signup-form-row">
+                    <div class="form-group"><label for="su-fee">Fee <span class="text-muted">(optional)</span></label>
+                        <input id="su-fee" name="fee" maxlength="60" value="${escapeHtml(sheet.fee)}" placeholder="e.g. ₹200"></div>
+                    <div class="form-group"><label for="su-capacity">Spots <span class="text-muted">(optional)</span></label>
+                        <input id="su-capacity" name="capacity" type="number" min="1" max="1000" inputmode="numeric" value="${sheet.capacity ?? ''}" placeholder="No limit"></div>
+                </div>
+                <div class="form-group">
+                    <label>Payment QR code <span class="text-muted">(optional)</span></label>
+                    <div class="signup-qr-edit">
+                        ${qrPreview ? `<img src="${qrPreview}" alt="Payment QR code preview" class="signup-qr-thumb">` : '<div class="signup-qr-thumb signup-qr-empty">No QR</div>'}
+                        <div class="signup-qr-actions">
+                            <label class="btn btn-secondary btn-sm signup-file-btn">${qrPreview ? 'Replace' : 'Upload'} image
+                                <input type="file" id="su-qr-file" accept="image/png,image/jpeg,image/webp" hidden></label>
+                            ${qrPreview ? '<button type="button" class="btn btn-secondary btn-sm" id="su-qr-remove">Remove</button>' : ''}
+                        </div>
+                    </div>
+                </div>
+                <div class="form-group"><label for="su-payinfo">Payment note <span class="text-muted">(optional)</span></label>
+                    <textarea id="su-payinfo" name="paymentInfo" rows="2" maxlength="300" placeholder="e.g. UPI ID or payee name">${escapeHtml(sheet.paymentInfo)}</textarea></div>
+                ${data.sheet ? `<label class="signup-check"><input type="checkbox" name="open" ${sheet.openSetting ? 'checked' : ''}> Accepting signups</label>` : ''}
+                <div id="su-form-error" class="auth-error hidden"></div>
+                <div class="share-modal-actions">
+                    ${data.sheet ? '<button type="button" class="btn btn-secondary" id="su-cancel">Cancel</button>' : ''}
+                    <button type="submit" class="btn btn-primary">${data.sheet ? 'Save' : 'Create signup sheet'}</button>
+                </div>
+                ${data.sheet ? '<button type="button" class="signup-delete-link" id="su-delete">Delete signup sheet</button>' : ''}
+            </form>`;
+
+        body.querySelector('#su-qr-file').addEventListener('change', async (e) => {
+            const file = e.target.files && e.target.files[0];
+            if (!file) return;
+            try {
+                const formState = new FormData(body.querySelector('#signup-sheet-form'));
+                pendingQr = await readQrImageFile(file);
+                renderForm();
+                restoreFormState(formState);
+            } catch (err) {
+                showToast(err.message, { warning: true });
+            }
+        });
+        body.querySelector('#su-qr-remove')?.addEventListener('click', () => {
+            const formState = new FormData(body.querySelector('#signup-sheet-form'));
+            pendingQr = null;
+            renderForm();
+            restoreFormState(formState);
+        });
+        body.querySelector('#su-cancel')?.addEventListener('click', () => { editing = false; pendingQr = undefined; render(); });
+        body.querySelector('#su-delete')?.addEventListener('click', async () => {
+            const n = data.entries.length;
+            if (!confirm(`Delete the signup sheet${n ? ` and its ${n} enrolment${n === 1 ? '' : 's'}` : ''}? The link will stop working.`)) return;
+            try {
+                await api(endpoint(), { method: 'DELETE' });
+                showToast('Signup sheet deleted');
+                close();
+            } catch (err) { showToast(err.message, { warning: true }); }
+        });
+        body.querySelector('#signup-sheet-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.target);
+            const errorEl = body.querySelector('#su-form-error');
+            const payload = {
+                title: String(fd.get('title') || '').trim(),
+                date: fd.get('date') || '',
+                time: fd.get('time') || '',
+                format: fd.get('format') || '',
+                details: fd.get('details') || '',
+                fee: fd.get('fee') || '',
+                capacity: fd.get('capacity') === '' ? null : Number(fd.get('capacity')),
+                paymentInfo: fd.get('paymentInfo') || '',
+            };
+            if (data.sheet) payload.open = fd.get('open') === 'on';
+            if (pendingQr !== undefined) payload.paymentQr = pendingQr;
+            if (!payload.title) {
+                errorEl.textContent = 'Event title is required';
+                errorEl.classList.remove('hidden');
+                return;
+            }
+            const btn = e.target.querySelector('button[type="submit"]');
+            const restore = setButtonLoading(btn, 'Saving…');
+            try {
+                const created = !data.sheet;
+                data = await api(endpoint(), { method: 'PUT', body: JSON.stringify(payload), timeoutMs: 20000 });
+                editing = false;
+                pendingQr = undefined;
+                render();
+                showToast(created ? 'Signup sheet created — share the link' : 'Signup sheet saved');
+            } catch (err) {
+                if (typeof restore === 'function') restore();
+                errorEl.textContent = err.message;
+                errorEl.classList.remove('hidden');
+            }
+        });
+    }
+
+    function restoreFormState(fd) {
+        const form = body.querySelector('#signup-sheet-form');
+        if (!form) return;
+        for (const [k, v] of fd.entries()) {
+            const el = form.elements[k];
+            if (!el || el.type === 'file') continue;
+            if (el.type === 'checkbox') el.checked = v === 'on';
+            else el.value = v;
+        }
+        const openEl = form.elements.open;
+        if (openEl && !fd.has('open')) openEl.checked = false;
+    }
+
+    function renderOverview() {
+        const { sheet, entries } = data;
+        const link = buildSignupLink(sheet.token);
+        const confirmed = entries.filter(e => !e.waitlisted);
+        const counts = { PAID: 0, PAY_AT_VENUE: 0, UNPAID: 0 };
+        entries.forEach(e => { counts[e.paymentStatus] = (counts[e.paymentStatus] || 0) + 1; });
+        const toImport = confirmed.filter(e => !e.inEvent).length;
+        const when = [sheet.date && new Date(`${sheet.date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }),
+            sheet.time && new Date(`2000-01-01T${sheet.time}`).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })]
+            .filter(Boolean).join(' · ');
+
+        const row = (e, n) => `
+            <li class="signup-entry${e.waitlisted ? ' is-waitlisted' : ''}">
+                <span class="signup-entry-num">${n}</span>
+                <div class="signup-entry-who">
+                    <div class="signup-entry-name">${escapeHtml(e.name)}${e.inEvent && !e.addedByOrganizer ? ' <span class="signup-tag">In event</span>' : ''}</div>
+                    ${e.addedByOrganizer
+                        ? '<span class="signup-entry-source">Added on event page</span>'
+                        : `<a class="signup-entry-phone" href="tel:${escapeHtml(e.phone)}">${escapeHtml(e.phone)}</a>`}
+                </div>
+                <select class="signup-pay-select signup-pay-${e.paymentStatus}" data-entry-id="${e.id}" aria-label="Payment status for ${escapeHtml(e.name)}">
+                    ${Object.entries(SIGNUP_PAYMENT_LABELS).map(([v, l]) => `<option value="${v}" ${v === e.paymentStatus ? 'selected' : ''}>${l}</option>`).join('')}
+                </select>
+                ${e.addedByOrganizer ? '<span class="signup-remove-spacer"></span>' : `<button type="button" class="signup-remove" data-remove-id="${e.id}" aria-label="Remove ${escapeHtml(e.name)}">&times;</button>`}
+            </li>`;
+        const waitlist = entries.filter(e => e.waitlisted);
+
+        body.innerHTML = `
+            <div class="signup-summary-card">
+                <div class="signup-summary-title">${escapeHtml(sheet.title)}</div>
+                <div class="text-muted signup-summary-meta">${escapeHtml([when, sheet.format, sheet.fee].filter(Boolean).join(' · ') || 'No date or time set')}</div>
+                <div class="signup-status ${sheet.open ? 'is-open' : 'is-closed'}">${sheet.open ? 'Accepting signups' : escapeHtml(sheet.closedReason || 'Closed')}</div>
+                <button type="button" class="btn btn-secondary btn-sm" id="su-edit">Edit details</button>
+            </div>
+            <div class="form-group">
+                <label for="su-link">Signup link</label>
+                <input type="text" id="su-link" readonly value="${escapeHtml(link)}">
+            </div>
+            <div class="share-modal-actions">
+                <button type="button" class="btn btn-primary" id="su-copy">Copy link</button>
+                ${navigator.share ? '<button type="button" class="btn btn-secondary" id="su-share">Share…</button>' : ''}
+                <a class="btn btn-secondary" href="${escapeHtml(link)}" target="_blank" rel="noopener">Open</a>
+            </div>
+            <button type="button" class="signup-delete-link signup-refresh-link" id="su-new-link">Make a new link (old link stops working)</button>
+
+            <div class="signup-entries-head">
+                <div class="signup-entries-title">Enrolled <span class="text-muted">${confirmed.length}${sheet.capacity ? ` / ${sheet.capacity}` : ''}${waitlist.length ? ` · ${waitlist.length} waitlist` : ''}</span></div>
+                <button type="button" class="btn btn-secondary btn-sm" id="su-reload" aria-label="Refresh list">Refresh</button>
+            </div>
+            ${entries.length ? `<div class="signup-pay-summary">
+                    <span class="signup-pay-PAID">${counts.PAID} paid</span>
+                    ${counts.PAY_AT_VENUE ? `<span class="signup-pay-PAY_AT_VENUE">${counts.PAY_AT_VENUE} pay at venue</span>` : ''}
+                    <span class="signup-pay-UNPAID">${counts.UNPAID} not paid</span>
+                </div>` : ''}
+            ${confirmed.length ? `<ul class="signup-entries">${confirmed.map((e, i) => row(e, i + 1)).join('')}</ul>`
+                : `<p class="text-muted signup-empty">${entries.length ? 'No one is enrolled yet. Paid and Pay at venue players are enrolled; the rest wait on the waitlist.' : 'No enrolments yet. Share the link to get started.'}</p>`}
+            ${waitlist.length ? `<div class="signup-waitlist-head">Waitlist</div>
+                <ul class="signup-entries">${waitlist.map((e, i) => row(e, i + 1)).join('')}</ul>` : ''}
+            ${canImport && entries.some(e => !e.inEvent) ? `
+                <button type="button" class="btn btn-success" id="su-import" ${toImport ? '' : 'data-waitlist-only="1"'}>
+                    ${toImport ? `Add ${toImport} enrolled to event players` : 'Add waitlist to event players'}
+                </button>
+                <p class="share-refresh-hint">Matches your existing players by name; new names are created as players.</p>` : ''}
+        `;
+
+        body.querySelector('#su-edit').addEventListener('click', () => { editing = true; pendingQr = undefined; render(); });
+        body.querySelector('#su-copy').addEventListener('click', () => copyShareLink(link));
+        body.querySelector('#su-share')?.addEventListener('click', () => {
+            const text = [sheet.title, when].filter(Boolean).join(' — ');
+            navigator.share({ title: sheet.title, text: `Sign up: ${text}`, url: link }).catch(() => {});
+        });
+        body.querySelector('#su-new-link').addEventListener('click', async () => {
+            if (!confirm('Make a new signup link? Anyone with the old link will no longer be able to open it.')) return;
+            try {
+                data = await api(endpoint('/refresh-link'), { method: 'POST' });
+                render();
+                showToast('New link created — old link revoked');
+            } catch (err) { showToast(err.message, { warning: true }); }
+        });
+        body.querySelector('#su-reload').addEventListener('click', load);
+        body.querySelectorAll('.signup-pay-select').forEach(sel => sel.addEventListener('change', async () => {
+            try {
+                data = await api(endpoint(`/entries/${sel.dataset.entryId}`), {
+                    method: 'PATCH', body: JSON.stringify({ paymentStatus: sel.value }),
+                });
+                render();
+            } catch (err) { showToast(err.message, { warning: true }); load(); }
+        }));
+        body.querySelectorAll('[data-remove-id]').forEach(btn => btn.addEventListener('click', async () => {
+            const entry = data.entries.find(e => e.id === btn.dataset.removeId);
+            if (!confirm(`Remove ${entry ? entry.name : 'this enrolment'} from the signup sheet?`)) return;
+            try {
+                data = await api(endpoint(`/entries/${btn.dataset.removeId}`), { method: 'DELETE' });
+                render();
+            } catch (err) { showToast(err.message, { warning: true }); }
+        }));
+        body.querySelector('#su-import')?.addEventListener('click', async (e) => {
+            const includeWaitlist = !!e.currentTarget.dataset.waitlistOnly;
+            const restore = setButtonLoading(e.currentTarget, 'Adding…');
+            try {
+                const res = await api(endpoint('/import'), { method: 'POST', body: JSON.stringify({ includeWaitlist }), timeoutMs: 20000 });
+                data = { sheet: res.sheet, entries: res.entries };
+                render();
+                showToast(res.added.length ? `Added ${res.added.length} player${res.added.length === 1 ? '' : 's'} to the event` : 'Everyone is already in the event');
+                if (res.added.length && onPlayersAdded) onPlayersAdded();
+            } catch (err) {
+                if (typeof restore === 'function') restore();
+                showToast(err.message, { warning: true });
+            }
+        });
+    }
+
+    function render() {
+        if (!data) return;
+        if (!data.sheet || editing) renderForm();
+        else renderOverview();
+    }
+
+    async function load() {
+        try {
+            data = await api(endpoint(), { timeoutMs: 12000 });
+            render();
+        } catch (err) {
+            body.innerHTML = `<p class="text-danger">Failed to load signup sheet</p><p class="text-muted">${escapeHtml(err.message)}</p>`;
+        }
+    }
+
+    load();
 }
 
 // Initialize

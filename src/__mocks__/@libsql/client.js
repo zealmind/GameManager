@@ -7,6 +7,8 @@ class MockClient {
       games: [],
       shared_access: [],
       users: [],
+      signup_sheets: [],
+      signup_entries: [],
     };
   }
 
@@ -49,6 +51,16 @@ class MockClient {
   }
 
   _delete(sql, args) {
+    if (sql.includes('FROM signup_sheets')) {
+      this.data.signup_sheets = args.length ? this.data.signup_sheets.filter(r => r.event_id !== args[0]) : [];
+      return;
+    }
+    if (sql.includes('FROM signup_entries')) {
+      if (!args.length) this.data.signup_entries = [];
+      else if (sql.includes('event_id')) this.data.signup_entries = this.data.signup_entries.filter(r => r.event_id !== args[0]);
+      else this.data.signup_entries = this.data.signup_entries.filter(r => r.id !== args[0]);
+      return;
+    }
     if (sql.includes('FROM shared_access')) {
       if (!args.length) this.data.shared_access = [];
       else if (sql.includes('token NOT IN')) {
@@ -95,6 +107,23 @@ class MockClient {
   }
 
   _upsert(sql, args) {
+    if (sql.includes('INTO signup_sheets')) {
+      const cols = ['event_id', 'token', 'title', 'event_date', 'event_time', 'format_text', 'details', 'fee',
+        'payment_info', 'payment_qr', 'capacity', 'is_open', 'created_at', 'updated_at'];
+      const row = Object.fromEntries(cols.map((c, i) => [c, args[i] ?? null]));
+      const idx = this.data.signup_sheets.findIndex(r => r.event_id === row.event_id);
+      if (idx >= 0) this.data.signup_sheets[idx] = { ...row, created_at: this.data.signup_sheets[idx].created_at };
+      else this.data.signup_sheets.push(row);
+      return;
+    }
+    if (sql.includes('INTO signup_entries')) {
+      const cols = ['id', 'event_id', 'name', 'phone', 'payment_status', 'edit_key_hash', 'created_at', 'updated_at', 'paid_at', 'source', 'player_id'];
+      const row = Object.fromEntries(cols.map((c, i) => [c, args[i] ?? null]));
+      const idx = this.data.signup_entries.findIndex(r => r.id === row.id);
+      if (idx >= 0) this.data.signup_entries[idx] = { ...this.data.signup_entries[idx], ...row, created_at: this.data.signup_entries[idx].created_at };
+      else this.data.signup_entries.push(row);
+      return;
+    }
     if (sql.includes('shared_access')) {
       const row = {
         token: args[0],
@@ -187,6 +216,8 @@ class MockClient {
   }
 
   _select(sql, args) {
+    if (sql.includes('FROM signup_sheets')) return this.data.signup_sheets;
+    if (sql.includes('FROM signup_entries')) return this.data.signup_entries;
     if (sql.includes('FROM players')) return this.data.players;
     if (sql.includes('FROM events')) return this.data.events;
     if (sql.includes('FROM registrations')) return this.data.registrations;

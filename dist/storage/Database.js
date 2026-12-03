@@ -8,6 +8,7 @@ const client_1 = require("@libsql/client");
 const Player_1 = require("../models/Player");
 const Event_1 = require("../models/Event");
 const node_crypto_1 = __importDefault(require("node:crypto"));
+const SignupStore_1 = require("./SignupStore");
 class Database {
     static instance;
     players;
@@ -59,6 +60,7 @@ class Database {
         totalGamesToPlay INTEGER NOT NULL,
         startedAt TEXT,
         endedAt TEXT,
+        createdAt TEXT,
         owner_id TEXT
       );
       CREATE TABLE IF NOT EXISTS registrations (
@@ -99,7 +101,26 @@ class Database {
         await this.migrateAddEventFormat();
         await this.migrateAddFixedPartnerId();
         await this.migrateAddConsecutiveGamesPlayed();
+        await this.migrateAddEventCreatedAt();
+        await this.migrateAddKingOfCourts();
         await this.load();
+        await SignupStore_1.SignupStore.getInstance().init(this.client);
+    }
+    /** King of the Courts: ladder state on events, round + winner on games. */
+    async migrateAddKingOfCourts() {
+        const stmts = [
+            'ALTER TABLE events ADD COLUMN koc_state TEXT',
+            'ALTER TABLE games ADD COLUMN round_number INTEGER',
+            'ALTER TABLE games ADD COLUMN winner_team INTEGER',
+        ];
+        for (const sql of stmts) {
+            try {
+                await this.client.execute(sql);
+            }
+            catch {
+                // column already exists
+            }
+        }
     }
     /** Add dupr_id to existing players tables that predate the column. */
     async migrateAddDuprId() {
@@ -141,6 +162,21 @@ class Database {
         }
         catch {
             // column already exists
+        }
+    }
+    async migrateAddEventCreatedAt() {
+        try {
+            await this.client.execute('ALTER TABLE events ADD COLUMN createdAt TEXT');
+        }
+        catch {
+            // column already exists
+        }
+        try {
+            await this.client.execute(`UPDATE events SET createdAt = COALESCE(createdAt, startedAt, endedAt)
+         WHERE createdAt IS NULL OR createdAt = ''`);
+        }
+        catch {
+            // ignore backfill failures on empty/new databases
         }
     }
     syncRegistrationIndex(event) {
@@ -221,8 +257,8 @@ class Database {
         return {
             sql: `INSERT INTO games (
               id, eventId, gameNumber, courtId, players, scores, createdAt,
-              completed, started, startedAt, completedAt, in_history
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              completed, started, startedAt, completedAt, in_history, round_number, winner_team
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               eventId = excluded.eventId,
               gameNumber = excluded.gameNumber,
@@ -234,7 +270,9 @@ class Database {
               started = excluded.started,
               startedAt = excluded.startedAt,
               completedAt = excluded.completedAt,
-              in_history = excluded.in_history`,
+              in_history = excluded.in_history,
+              round_number = excluded.round_number,
+              winner_team = excluded.winner_team`,
             args: [
                 g.id,
                 g.eventId,
@@ -251,6 +289,8 @@ class Database {
                 g.startedAt ? (g.startedAt instanceof Date ? g.startedAt.toISOString() : g.startedAt) : null,
                 g.completedAt ? (g.completedAt instanceof Date ? g.completedAt.toISOString() : g.completedAt) : null,
                 inHistory ? 1 : 0,
+                g.roundNumber ?? null,
+                g.winnerTeam ?? null,
             ],
         };
     }
@@ -327,8 +367,8 @@ class Database {
             stmts.push(this.playerUpsertStmt(player));
         }
         stmts.push({
-            sql: `INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            sql: `INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               name = excluded.name,
               courts = excluded.courts,
@@ -336,7 +376,9 @@ class Database {
               startedAt = excluded.startedAt,
               endedAt = excluded.endedAt,
               owner_id = excluded.owner_id,
-              format = excluded.format`,
+              format = excluded.format,
+              createdAt = excluded.createdAt,
+              koc_state = excluded.koc_state`,
             args: [
                 event.id,
                 event.name,
@@ -346,6 +388,8 @@ class Database {
                 event.endedAt ? event.endedAt.toISOString() : null,
                 event.ownerId || null,
                 event.format || 'ROTATING_DOUBLES',
+                event.createdAt ? event.createdAt.toISOString() : new Date().toISOString(),
+                event.koc ? JSON.stringify(event.koc) : null,
             ],
         });
         const regPlayerIds = Array.from(event.registrations.keys());
@@ -418,10 +462,10 @@ class Database {
                     player.duprId = row.dupr_id;
                 this.players.set(player.id, player);
             }
-            const eventRows = await this.client.execute('SELECT id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format FROM events');
+            const eventRows = await this.client.execute('SELECT id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state FROM events');
             const regRows = await this.client.execute('SELECT eventId, playerId, gamesPlayedCount, status, targetGames, partners, priority, nick_name, fixed_partner_id, consecutive_games_played FROM registrations');
             const gameRows = await this.client.execute(`SELECT id, eventId, gameNumber, courtId, players, scores, createdAt,
-                completed, started, startedAt, completedAt, in_history FROM games`);
+                completed, started, startedAt, completedAt, in_history, round_number, winner_team FROM games`);
             const shareRows = await this.client.execute('SELECT token, event_id, permission, invited_by, created_at FROM shared_access');
             const regsByEvent = new Map();
             for (const row of regRows.rows) {
@@ -469,6 +513,10 @@ class Database {
                     startedAt: row.startedAt ? new Date(row.startedAt) : undefined,
                     completedAt: row.completedAt ? new Date(row.completedAt) : undefined,
                     ...(allotmentWarning ? { allotmentWarning } : {}),
+                    ...(row.round_number != null ? { roundNumber: Number(row.round_number) } : {}),
+                    ...(row.winner_team === 1 || row.winner_team === 2 || row.winner_team === '1' || row.winner_team === '2'
+                        ? { winnerTeam: Number(row.winner_team) }
+                        : {}),
                 };
                 const bucket = gamesByEvent.get(game.eventId) || { active: [], history: [] };
                 if (row.in_history)
@@ -495,8 +543,20 @@ class Database {
                 event.id = row.id;
                 event.startedAt = row.startedAt ? new Date(row.startedAt) : undefined;
                 event.endedAt = row.endedAt ? new Date(row.endedAt) : undefined;
+                event.createdAt = row.createdAt
+                    ? new Date(row.createdAt)
+                    : (event.startedAt || event.endedAt || new Date(0));
                 event.ownerId = row.owner_id || '';
                 event.sharedAccess = sharesByEvent.get(event.id) || [];
+                if (row.koc_state) {
+                    try {
+                        const parsed = JSON.parse(row.koc_state);
+                        event.koc = { ...event.getKocState(), ...parsed };
+                    }
+                    catch {
+                        // keep default ladder state
+                    }
+                }
                 const regs = regsByEvent.get(event.id) || [];
                 for (const r of regs) {
                     event.registrations.set(r.playerId, r);
@@ -635,7 +695,7 @@ class Database {
         event.ownerId = ownerId;
         event.sharedAccess = [];
         this.events.set(event.id, event);
-        await this.client.execute('INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [event.id, event.name, event.courts, event.totalGamesToPlay, null, null, ownerId, event.format]);
+        await this.client.execute('INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [event.id, event.name, event.courts, event.totalGamesToPlay, null, null, ownerId, event.format, event.createdAt.toISOString(), event.koc ? JSON.stringify(event.koc) : null]);
         return event;
     }
     /**
@@ -647,6 +707,14 @@ class Database {
         if (!source)
             throw new Error('Event not found');
         const event = await this.createEvent(name, source.totalGamesToPlay, source.courts, ownerId, source.format);
+        if (source.isKingOfCourts() && source.koc) {
+            event.koc = {
+                settings: { ...source.koc.settings },
+                autoSettings: source.koc.autoSettings,
+                round: 0,
+                waitAreas: {},
+            };
+        }
         if (source.isFixedPartnerDoubles()) {
             const seen = new Set();
             for (const reg of source.registrations.values()) {
@@ -825,6 +893,7 @@ class Database {
             { sql: 'DELETE FROM registrations WHERE eventId = ?', args: [eventId] },
             { sql: 'DELETE FROM events WHERE id = ?', args: [eventId] },
         ]);
+        await SignupStore_1.SignupStore.getInstance().deleteForEvent(eventId);
     }
     async clear() {
         this.players.clear();

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Event Signup</title>
+    <link rel="icon" type="image/png" href="icon.png">
+    <link rel="stylesheet" href="signup.css">
+</head>
+<body>
+    <main id="signup-app" class="su-page" aria-live="polite">
+        <div class="su-loading" id="su-loading">
+            <div class="su-spinner" aria-hidden="true"></div>
+            <p id="su-loading-text">Loading signup sheet…</p>
+        </div>
+    </main>
+
+    <script id="config" type="application/json">
+      {"apiBase": "API_BASE_PLACEHOLDER"}
+    </script>
+    <script>
+      (function() {
+        const configEl = document.getElementById('config');
+        if (configEl && configEl.textContent) {
+          try {
+            const cfg = JSON.parse(configEl.textContent);
+            if (cfg.apiBase && cfg.apiBase !== 'API_BASE_PLACEHOLDER') {
+              window.__API_BASE__ = cfg.apiBase;
+            }
+          } catch (e) {}
+        }
+      })();
+    </script>
+    <script src="signup.js"></script>
+</body>
+</html>

@@ -4,9 +4,49 @@ const express_1 = require("express");
 const Database_1 = require("../storage/Database");
 const auth_1 = require("../middleware/auth");
 const eventAccess_1 = require("../middleware/eventAccess");
+const KingOfCourts_1 = require("../models/KingOfCourts");
+const KingOfCourtsService_1 = require("../services/KingOfCourtsService");
 const router = (0, express_1.Router)();
 const db = Database_1.Database.getInstance();
-const VALID_EVENT_FORMATS = ['ROTATING_DOUBLES', 'FIXED_PARTNER_DOUBLES', 'SINGLES_ROUND_ROBIN'];
+const VALID_EVENT_FORMATS = ['ROTATING_DOUBLES', 'FIXED_PARTNER_DOUBLES', 'SINGLES_ROUND_ROBIN', 'KING_OF_COURTS'];
+function isOwnerOrModerator(event, req) {
+    const user = req.user;
+    const shareAccess = req.shareAccess;
+    if (user && event.ownerId === user.id)
+        return true;
+    if (shareAccess && shareAccess.eventId === event.id && shareAccess.permission === 'moderator')
+        return true;
+    return false;
+}
+function parsePositiveInt(value) {
+    if (value === undefined || value === null || value === '')
+        return undefined;
+    const n = typeof value === 'number' ? value : Number.parseInt(String(value), 10);
+    if (!Number.isInteger(n) || n < 1)
+        return 'invalid';
+    return n;
+}
+/** Whitelist KOC settings fields from a request body. */
+function pickKocSettings(raw) {
+    const out = {};
+    for (const key of ['courtDemotionWait', 'topWinnerWait', 'bottomLoserWait', 'demoteToBottomWait', 'autoSettings']) {
+        if (typeof raw[key] === 'boolean')
+            out[key] = raw[key];
+    }
+    if (raw.crownStartRound !== undefined) {
+        const n = Number(raw.crownStartRound);
+        out.crownStartRound = Number.isInteger(n) ? n : NaN;
+    }
+    return out;
+}
+function sortEventsNewestFirst(events) {
+    const recency = (e) => {
+        const raw = e.createdAt || e.startedAt || e.endedAt;
+        const t = raw ? new Date(raw).getTime() : 0;
+        return Number.isFinite(t) ? t : 0;
+    };
+    return [...events].sort((a, b) => recency(b) - recency(a));
+}
 function prepareEventResponse(event) {
     const ev = event;
     return {
@@ -15,6 +55,7 @@ function prepareEventResponse(event) {
         format: event.format,
         courts: event.courts,
         totalGamesToPlay: event.totalGamesToPlay,
+        createdAt: event.createdAt,
         startedAt: event.startedAt,
         endedAt: event.endedAt,
         ownerId: ev.ownerId,
@@ -31,22 +72,35 @@ function prepareEventResponse(event) {
         registrations: Array.from(event.registrations.values()),
         games: event.games,
         gameHistory: event.gameHistory,
-        sharedAccess: event.sharedAccess
+        sharedAccess: event.sharedAccess,
+        ...(event.isKingOfCourts() ? { koc: (0, KingOfCourtsService_1.buildKocSummary)(event) } : {}),
     };
 }
 // POST /events - Create a new event
 router.post('/', auth_1.authenticate, async (req, res) => {
     try {
-        const { name, totalGamesToPlay, numCourts, format } = req.body;
-        if (!name || totalGamesToPlay === undefined || numCourts === undefined) {
-            return res.status(400).json({ error: 'Missing required fields: name, totalGamesToPlay, numCourts' });
-        }
+        const { name, totalGamesToPlay, numCourts, format, kocSettings } = req.body;
         const eventFormat = format || 'ROTATING_DOUBLES';
         if (!VALID_EVENT_FORMATS.includes(eventFormat)) {
-            return res.status(400).json({ error: 'Invalid format. Must be ROTATING_DOUBLES, FIXED_PARTNER_DOUBLES, or SINGLES_ROUND_ROBIN' });
+            return res.status(400).json({ error: 'Invalid format. Must be ROTATING_DOUBLES, FIXED_PARTNER_DOUBLES, SINGLES_ROUND_ROBIN, or KING_OF_COURTS' });
+        }
+        const isKoc = eventFormat === 'KING_OF_COURTS';
+        if (!name || numCourts === undefined || (!isKoc && totalGamesToPlay === undefined)) {
+            return res.status(400).json({ error: 'Missing required fields: name, totalGamesToPlay, numCourts' });
+        }
+        if (isKoc) {
+            const courts = parsePositiveInt(numCourts);
+            if (courts === undefined || courts === 'invalid' || courts < KingOfCourts_1.KOC_MIN_COURTS) {
+                return res.status(400).json({ error: `King of the Courts needs at least ${KingOfCourts_1.KOC_MIN_COURTS} courts` });
+            }
         }
         const ownerId = req.user.id;
-        const event = await db.createEvent(name, totalGamesToPlay, numCourts, ownerId, eventFormat);
+        const event = await db.createEvent(name, isKoc ? 0 : totalGamesToPlay, numCourts, ownerId, eventFormat);
+        if (isKoc && kocSettings && typeof kocSettings === 'object') {
+            const result = event.updateKocSettings(pickKocSettings(kocSettings));
+            if (result.ok)
+                await db.persistEvent(event.id);
+        }
         res.status(201).json(prepareEventResponse(event));
     }
     catch (err) {
@@ -56,7 +110,7 @@ router.post('/', auth_1.authenticate, async (req, res) => {
 // GET /events - List my events + events I moderate
 router.get('/', auth_1.authenticate, (req, res) => {
     try {
-        const events = db.getEventsForUser(req.user.id);
+        const events = sortEventsNewestFirst(db.getEventsForUser(req.user.id));
         res.json(events.map(prepareEventResponse));
     }
     catch (err) {
@@ -66,7 +120,7 @@ router.get('/', auth_1.authenticate, (req, res) => {
 // GET /events/shared - List events shared with me (I am not the owner)
 router.get('/shared', auth_1.authenticate, (req, res) => {
     try {
-        const events = db.getModeratedEvents(req.user.id);
+        const events = sortEventsNewestFirst(db.getModeratedEvents(req.user.id));
         res.json(events.map(prepareEventResponse));
     }
     catch (err) {
@@ -112,17 +166,68 @@ router.delete('/:eventId/share', auth_1.authenticate, async (req, res) => {
         res.status(500).json({ error: 'Internal server error' });
     }
 });
-// PATCH /events/:eventId - Rename an event (owner only)
-router.patch('/:eventId', auth_1.authenticate, async (req, res) => {
+// PATCH /events/:eventId - Update name (owner) and/or courts & games-per-player (owner or moderator) before End Event
+router.patch('/:eventId', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, async (req, res) => {
     try {
-        const event = await requireEventOwner(req, res);
-        if (!event)
-            return;
-        const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-        if (!name) {
-            return res.status(400).json({ error: 'Missing required field: name' });
+        const event = req.event;
+        const user = req.user;
+        const isOwner = !!(user && event.ownerId === user.id);
+        const isModerator = isOwnerOrModerator(event, req);
+        if (!isOwner && !isModerator) {
+            return res.status(403).json({ error: 'Forbidden' });
         }
-        event.name = name;
+        const hasName = Object.prototype.hasOwnProperty.call(req.body || {}, 'name');
+        const hasCourts = Object.prototype.hasOwnProperty.call(req.body || {}, 'courts')
+            || Object.prototype.hasOwnProperty.call(req.body || {}, 'numCourts');
+        const hasGames = Object.prototype.hasOwnProperty.call(req.body || {}, 'totalGamesToPlay');
+        const hasKoc = Object.prototype.hasOwnProperty.call(req.body || {}, 'kocSettings');
+        if (!hasName && !hasCourts && !hasGames && !hasKoc) {
+            return res.status(400).json({ error: 'No updatable fields provided' });
+        }
+        if (hasKoc && !event.isKingOfCourts()) {
+            return res.status(400).json({ error: 'This event is not King of the Courts' });
+        }
+        if (hasName) {
+            if (!isOwner) {
+                return res.status(403).json({ error: 'Forbidden' });
+            }
+            const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+            if (!name) {
+                return res.status(400).json({ error: 'Missing required field: name' });
+            }
+            event.name = name;
+        }
+        const paramUpdate = {};
+        if (hasCourts) {
+            const courts = parsePositiveInt(req.body?.courts ?? req.body?.numCourts);
+            if (courts === undefined || courts === 'invalid') {
+                return res.status(400).json({ error: 'Court count must be at least 1' });
+            }
+            paramUpdate.courts = courts;
+        }
+        if (hasGames) {
+            const totalGamesToPlay = parsePositiveInt(req.body?.totalGamesToPlay);
+            if (totalGamesToPlay === undefined || totalGamesToPlay === 'invalid') {
+                return res.status(400).json({ error: 'Allowed number of games must be at least 1' });
+            }
+            paramUpdate.totalGamesToPlay = totalGamesToPlay;
+        }
+        if (paramUpdate.courts !== undefined || paramUpdate.totalGamesToPlay !== undefined) {
+            const result = event.updateParameters(paramUpdate);
+            if (!result.ok) {
+                return res.status(400).json({ error: result.error });
+            }
+        }
+        if (hasKoc) {
+            const raw = req.body.kocSettings;
+            if (!raw || typeof raw !== 'object') {
+                return res.status(400).json({ error: 'kocSettings must be an object' });
+            }
+            const result = event.updateKocSettings(pickKocSettings(raw));
+            if (!result.ok) {
+                return res.status(400).json({ error: result.error });
+            }
+        }
         await db.persistEvent(event.id);
         res.json(prepareEventResponse(event));
     }

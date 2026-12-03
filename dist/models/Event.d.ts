@@ -1,7 +1,8 @@
 import { Player } from './Player';
 import type { Game } from './Game';
 import type { EventPlayerRegistration, PlayerStatus } from './EventPlayerRegistration';
-export type EventFormat = 'ROTATING_DOUBLES' | 'FIXED_PARTNER_DOUBLES' | 'SINGLES_ROUND_ROBIN';
+import { type KocSettings, type KocState } from './KingOfCourts';
+export type EventFormat = 'ROTATING_DOUBLES' | 'FIXED_PARTNER_DOUBLES' | 'SINGLES_ROUND_ROBIN' | 'KING_OF_COURTS';
 export interface EventTeam {
     id: string;
     playerIds: [string, string];
@@ -22,6 +23,7 @@ export declare class Event {
     totalGamesToPlay: number;
     gameHistory: Game[];
     nextGameNumber: number;
+    createdAt: Date;
     startedAt?: Date;
     endedAt?: Date;
     sharedAccess: Array<{
@@ -30,7 +32,21 @@ export declare class Event {
         invitedBy: string;
         createdAt: string;
     }>;
+    /** King of the Courts ladder state (only for KING_OF_COURTS events). */
+    koc?: KocState;
     constructor(name: string, totalGamesToPlay: number, numCourts: number, format?: EventFormat);
+    isKingOfCourts(): boolean;
+    /** KOC: ensure state exists and return it. */
+    getKocState(): KocState;
+    /** KOC: while settings are automatic, follow the recommendation for the current player count. */
+    applyKocRecommendation(): void;
+    /** KOC: update settings before start. Explicit wait settings switch off automatic mode. */
+    updateKocSettings(input: Partial<KocSettings> & {
+        autoSettings?: boolean;
+    }): {
+        ok: boolean;
+        error?: string;
+    };
     isFixedPartnerDoubles(): boolean;
     isSinglesRoundRobin(): boolean;
     isStarted(): boolean;
@@ -57,6 +73,18 @@ export declare class Event {
     updateRegistration(playerId: string, updates: Partial<Omit<EventPlayerRegistration, 'eventId' | 'playerId'>>): EventPlayerRegistration | undefined;
     private calculateInitialTargetGames;
     recalculateTargetGames(): void;
+    /**
+     * Update operational event parameters before the event is ended.
+     * Court count cannot drop below a court that still has an active game.
+     */
+    updateParameters(params: {
+        courts?: number;
+        totalGamesToPlay?: number;
+    }): {
+        ok: boolean;
+        error?: string;
+    };
+    private applyTargetGamesChange;
     getAvailablePlayers(): Player[];
     getAverageGamesPlayed(): number;
     getPlayersSortedByDeficit(): Player[];

@@ -5,6 +5,7 @@ const Database_1 = require("../storage/Database");
 const SchedulingService_1 = require("../services/SchedulingService");
 const Game_1 = require("../models/Game");
 const eventAccess_1 = require("../middleware/eventAccess");
+const KingOfCourtsService_1 = require("../services/KingOfCourtsService");
 const router = (0, express_1.Router)();
 const db = Database_1.Database.getInstance();
 const schedulingService = new SchedulingService_1.SchedulingService();
@@ -17,8 +18,15 @@ function isOwnerOrModerator(event, req) {
         return true;
     return false;
 }
+/** King of the Courts runs whole rounds via /koc routes; per-court game routes do not apply. */
+function rejectKingOfCourts(req, res, next) {
+    if (req.event?.isKingOfCourts?.()) {
+        return res.status(400).json({ error: 'King of the Courts events are run by round. Use the round controls.' });
+    }
+    next();
+}
 // DELETE /events/:eventId/courts/:courtId/allot
-router.delete('/:eventId/courts/:courtId/allot', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, async (req, res) => {
+router.delete('/:eventId/courts/:courtId/allot', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, rejectKingOfCourts, async (req, res) => {
     try {
         const event = req.event;
         if (!isOwnerOrModerator(event, req)) {
@@ -46,7 +54,7 @@ router.delete('/:eventId/courts/:courtId/allot', eventAccess_1.withEventAccess, 
     }
 });
 // POST /events/:eventId/schedule
-router.post('/:eventId/schedule', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, async (req, res) => {
+router.post('/:eventId/schedule', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, rejectKingOfCourts, async (req, res) => {
     try {
         const event = req.event;
         if (!isOwnerOrModerator(event, req)) {
@@ -107,7 +115,7 @@ router.post('/:eventId/end', eventAccess_1.withEventAccess, eventAccess_1.loadEv
     }
 });
 // POST /events/:eventId/courts/:courtId/allot-manual
-router.post('/:eventId/courts/:courtId/allot-manual', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, async (req, res) => {
+router.post('/:eventId/courts/:courtId/allot-manual', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, rejectKingOfCourts, async (req, res) => {
     try {
         const event = req.event;
         if (!isOwnerOrModerator(event, req)) {
@@ -177,7 +185,7 @@ router.post('/:eventId/courts/:courtId/allot-manual', eventAccess_1.withEventAcc
     }
 });
 // POST /events/:eventId/courts/:courtId/allot
-router.post('/:eventId/courts/:courtId/allot', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, async (req, res) => {
+router.post('/:eventId/courts/:courtId/allot', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, rejectKingOfCourts, async (req, res) => {
     try {
         const event = req.event;
         if (!isOwnerOrModerator(event, req)) {
@@ -218,7 +226,7 @@ router.post('/:eventId/courts/:courtId/allot', eventAccess_1.withEventAccess, ev
     }
 });
 // POST /events/:eventId/games/:gameId/start
-router.post('/:eventId/games/:gameId/start', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, async (req, res) => {
+router.post('/:eventId/games/:gameId/start', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, rejectKingOfCourts, async (req, res) => {
     try {
         const event = req.event;
         if (!isOwnerOrModerator(event, req)) {
@@ -237,7 +245,7 @@ router.post('/:eventId/games/:gameId/start', eventAccess_1.withEventAccess, even
     }
 });
 // POST /events/:eventId/games/:gameId/end
-router.post('/:eventId/games/:gameId/end', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, async (req, res) => {
+router.post('/:eventId/games/:gameId/end', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, rejectKingOfCourts, async (req, res) => {
     try {
         const event = req.event;
         if (!isOwnerOrModerator(event, req)) {
@@ -266,7 +274,7 @@ router.post('/:eventId/games/:gameId/end', eventAccess_1.withEventAccess, eventA
     }
 });
 // POST /events/:eventId/games/:gameId/score
-router.post('/:eventId/games/:gameId/score', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, async (req, res) => {
+router.post('/:eventId/games/:gameId/score', eventAccess_1.withEventAccess, eventAccess_1.loadEvent, rejectKingOfCourts, async (req, res) => {
     try {
         const { score_team1, score_team2 } = req.body;
         if (score_team1 === undefined || score_team2 === undefined) {
@@ -388,6 +396,7 @@ router.get('/:eventId/status', eventAccess_1.withEventAccess, eventAccess_1.load
             numCourts: event.courts,
             totalGamesToPlay: event.totalGamesToPlay,
             teams,
+            ...(event.isKingOfCourts() ? { koc: (0, KingOfCourtsService_1.buildKocSummary)(event) } : {}),
             sharedAccess: event.sharedAccess,
             registrations: Array.from(event.registrations.values()),
             games: event.games,

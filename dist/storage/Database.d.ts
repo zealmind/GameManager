@@ -12,6 +12,8 @@ export declare class Database {
     private constructor();
     static getInstance(): Database;
     init(): Promise<void>;
+    /** King of the Courts: ladder state on events, round + winner on games. */
+    private migrateAddKingOfCourts;
     /** Add dupr_id to existing players tables that predate the column. */
     private migrateAddDuprId;
     /** Add nick_name to existing registrations tables (per-event, not on shared players). */
@@ -19,6 +21,7 @@ export declare class Database {
     private migrateAddEventFormat;
     private migrateAddFixedPartnerId;
     private migrateAddConsecutiveGamesPlayed;
+    private migrateAddEventCreatedAt;
     private syncRegistrationIndex;
     private batch;
     private playerUpsertStmt;
