@@ -393,9 +393,114 @@ function setUser(user) {
   currentUser = user;
 }
 
+// While a super user is acting as another user, their own token is parked here
+// and gm_token holds the impersonation token, so every other API call just works.
+const SUPER_TOKEN_KEY = 'gm_super_token';
+
 function clearUser() {
   currentUser = null;
   localStorage.removeItem('gm_token');
+  localStorage.removeItem(SUPER_TOKEN_KEY);
+}
+
+function getSuperToken() {
+  return localStorage.getItem(SUPER_TOKEN_KEY);
+}
+
+function resetPerUserState() {
+    if (eventDetailPollInterval) {
+        clearInterval(eventDetailPollInterval);
+        eventDetailPollInterval = null;
+    }
+    currentEventId = null;
+    deadlockCourtErrors.clear();
+    allotmentCourtWarnings.clear();
+    localGameScores.clear();
+    editingCompletedScoreGameId = null;
+    editingCourtScoreGameId = null;
+    courtScoreEditSnapshot = null;
+}
+
+/** Super user: switch the whole app to act as the given user. */
+async function actAsUser(userId) {
+    const superToken = getSuperToken() || getToken();
+    const res = await api(`${API_BASE}/auth/impersonate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+        body: JSON.stringify({ userId })
+    });
+    resetPerUserState();
+    if (res.user && !res.user.impersonator) {
+        // Picked themselves — no impersonation needed.
+        localStorage.setItem('gm_token', superToken);
+        localStorage.removeItem(SUPER_TOKEN_KEY);
+    } else {
+        localStorage.setItem(SUPER_TOKEN_KEY, superToken);
+        localStorage.setItem('gm_token', res.token);
+    }
+    setUser(null);
+    switchView('dashboard');
+    showToast(`Now acting as ${res.user?.name || 'user'}`);
+}
+
+/** Return from acting-as mode to the super user's own account. */
+function exitActAs() {
+    const superToken = getSuperToken();
+    if (!superToken) return;
+    resetPerUserState();
+    localStorage.setItem('gm_token', superToken);
+    localStorage.removeItem(SUPER_TOKEN_KEY);
+    setUser(null);
+    switchView('dashboard');
+    showToast('Back to your own account');
+}
+
+function renderSuperUserBar(user) {
+    const canPick = user.isSuperUser || !!user.impersonator;
+    if (!canPick) return '';
+    const banner = user.impersonator ? `
+        <div class="act-as-banner">
+            <span>Acting as <strong>${escapeHtml(user.name)}</strong> (signed in as ${escapeHtml(user.impersonator.name)})</span>
+            <button class="btn btn-secondary btn-sm" id="exit-act-as-btn">Exit</button>
+        </div>` : '';
+    return `
+        <div class="super-user-bar">
+            ${banner}
+            <label class="act-as-picker">
+                <span>View as user</span>
+                <select id="act-as-select"><option value="">Loading users…</option></select>
+            </label>
+        </div>`;
+}
+
+async function wireSuperUserBar(user) {
+    const exitBtn = document.getElementById('exit-act-as-btn');
+    if (exitBtn) exitBtn.addEventListener('click', exitActAs);
+    const select = document.getElementById('act-as-select');
+    if (!select) return;
+    try {
+        const superToken = getSuperToken() || getToken();
+        const data = await api(`${API_BASE}/auth/users`, {
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` }
+        });
+        select.innerHTML = data.users.map(u =>
+            `<option value="${escapeHtml(u.id)}"${u.id === user.id ? ' selected' : ''}>${escapeHtml(u.name)} — ${escapeHtml(u.email)}</option>`
+        ).join('');
+    } catch (err) {
+        select.innerHTML = `<option value="">Could not load users</option>`;
+        return;
+    }
+    select.addEventListener('change', async () => {
+        if (!select.value || select.value === user.id) return;
+        select.disabled = true;
+        try {
+            await actAsUser(select.value);
+        } catch (err) {
+            select.disabled = false;
+            select.value = user.id;
+            showToast(`Could not switch user: ${err.message}`);
+        }
+    });
 }
 
 function isLoggedIn() {
@@ -1173,6 +1278,7 @@ async function renderDashboard() {
                 <button class="btn btn-secondary btn-sm" id="logout-btn">Logout</button>
             </div>
         </div>
+        ${renderSuperUserBar(user)}
         <div class="flex justify-between items-center mb-2">
             <h2 class="card-title">My Events</h2>
             <button class="btn btn-primary btn-sm" id="create-event-btn">+ New</button>
@@ -1185,6 +1291,7 @@ async function renderDashboard() {
             logout();
         }
     });
+    wireSuperUserBar(user);
     loadEventsList();
 }
 

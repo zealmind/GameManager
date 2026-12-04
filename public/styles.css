@@ -2101,6 +2101,43 @@ body.hide-bottom-nav .bottom-nav {
     font-weight: 500;
 }
 
+/* Super user "view as" picker */
+.super-user-bar {
+    background: var(--card-bg);
+    border-radius: var(--radius);
+    padding: 8px 10px;
+    margin-bottom: 6px;
+    box-shadow: var(--shadow);
+    border-left: 4px solid #7c3aed;
+}
+
+.act-as-banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: #5b21b6;
+    margin-bottom: 6px;
+}
+
+.act-as-picker {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.act-as-picker select {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid #d1d5db;
+    font-size: 13px;
+}
+
 /* Dashboard */
 .dashboard-header {
     display: flex;

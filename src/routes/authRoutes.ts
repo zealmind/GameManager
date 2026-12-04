@@ -2,7 +2,17 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { Database } from '../storage/Database';
-import { hashPassword, verifyPassword, signJwt } from '../middleware/auth';
+import {
+  hashPassword,
+  verifyPassword,
+  signJwt,
+  signImpersonationJwt,
+  authenticate,
+  requireSuperUser,
+  resolveAuthUser,
+  getBearerToken,
+  AuthenticatedRequest
+} from '../middleware/auth';
 
 const router = Router();
 const db = Database.getInstance();
@@ -102,28 +112,51 @@ router.post('/login', async (req, res) => {
 
 // GET /auth/me - Get current user
 router.get('/me', async (req, res) => {
+  const token = getBearerToken(req);
+  if (!token) {
+    return res.status(401).json({ error: 'Not authenticated' });
+  }
+  const user = await resolveAuthUser(token);
+  if (!user) {
+    return res.status(401).json({ error: 'Invalid token' });
+  }
+  res.json({ user });
+});
+
+// GET /auth/users - Super user: list all users to pick from
+router.get('/users', authenticate, requireSuperUser, async (_req, res) => {
   try {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith('Bearer ')
-      ? authHeader.slice(7)
-      : (req as any).cookies?.token;
-
-    if (!token) {
-      return res.status(401).json({ error: 'Not authenticated' });
-    }
-
-    const decoded = jwt.verify(token, JWT_SECRET) as { userId: string };
     const result = await db.client.execute(
-      'SELECT id, email, name, provider, avatar_url FROM users WHERE id = ?',
-      [decoded.userId]
+      'SELECT id, email, name, provider FROM users ORDER BY LOWER(name), LOWER(email)'
     );
-    if (result.rows.length === 0) {
-      return res.status(401).json({ error: 'User not found' });
+    res.json({
+      users: result.rows.map((r: any) => ({ id: r.id, email: r.email, name: r.name, provider: r.provider }))
+    });
+  } catch (err) {
+    console.error('List users error', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// POST /auth/impersonate - Super user: get a token that acts as another user
+router.post('/impersonate', authenticate, requireSuperUser, async (req, res) => {
+  try {
+    const superUser = (req as AuthenticatedRequest).user!;
+    const { userId } = req.body || {};
+    if (!userId || typeof userId !== 'string') {
+      return res.status(400).json({ error: 'Missing required field: userId' });
     }
-    const user = result.rows[0] as any;
-    res.json({ user: { id: user.id, email: user.email, name: user.name, provider: user.provider, avatarUrl: user.avatar_url } });
-  } catch {
-    res.status(401).json({ error: 'Invalid token' });
+    const result = await db.client.execute('SELECT id FROM users WHERE id = ?', [userId]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    const token = signImpersonationJwt(userId, superUser.id);
+    const user = await resolveAuthUser(token);
+    console.log(`[auth] super user ${superUser.email} is acting as ${user?.email} (${userId}) from ${getClientIp(req)}`);
+    res.json({ token, user });
+  } catch (err) {
+    console.error('Impersonate error', err);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
