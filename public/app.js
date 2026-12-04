@@ -1331,6 +1331,20 @@ async function loadEventsList() {
     }
 }
 
+/**
+ * Close a modal when the user clicks its backdrop. Only closes if the press
+ * AND the release both happen on the backdrop, so drag-selecting text in an
+ * input and releasing outside the dialog does not dismiss it.
+ */
+function closeOnBackdropClick(overlay, close) {
+    let pressedOnBackdrop = false;
+    overlay.addEventListener('mousedown', (e) => { pressedOnBackdrop = e.target === overlay; });
+    overlay.addEventListener('click', (e) => {
+        if (pressedOnBackdrop && e.target === overlay) close();
+        pressedOnBackdrop = false;
+    });
+}
+
 function openCreateEventModal() {
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay active';
@@ -1373,7 +1387,7 @@ function openCreateEventModal() {
     `;
     document.body.appendChild(overlay);
     overlay.querySelector('.modal-close').addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    closeOnBackdropClick(overlay, () => overlay.remove());
     const formatSelect = document.getElementById('event-format-select');
     const gamesPerLabel = document.getElementById('games-per-label');
     const gamesPerGroup = document.getElementById('games-per-group');
@@ -1494,7 +1508,7 @@ function openEditEventSettingsModal(event, { onSaved } = {}) {
     `;
     document.body.appendChild(overlay);
     overlay.querySelector('.modal-close').addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    closeOnBackdropClick(overlay, () => overlay.remove());
     const firstInput = overlay.querySelector('input:not([disabled])');
     if (firstInput) {
         firstInput.focus();
@@ -1581,7 +1595,7 @@ function openEditKocEventModal(event, { onSaved } = {}) {
     `;
     document.body.appendChild(overlay);
     overlay.querySelector('.modal-close').addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    closeOnBackdropClick(overlay, () => overlay.remove());
     overlay.querySelector('form').addEventListener('submit', async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
@@ -1633,7 +1647,7 @@ function openRenameEventModal(eventId, currentName) {
     `;
     document.body.appendChild(overlay);
     overlay.querySelector('.modal-close').addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    closeOnBackdropClick(overlay, () => overlay.remove());
     const nameInput = overlay.querySelector('input[name="name"]');
     if (nameInput) {
         nameInput.focus();
@@ -1682,7 +1696,7 @@ function openCopyEventModal(eventId, currentName) {
     `;
     document.body.appendChild(overlay);
     overlay.querySelector('.modal-close').addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    closeOnBackdropClick(overlay, () => overlay.remove());
     const nameInput = overlay.querySelector('input[name="name"]');
     if (nameInput) {
         nameInput.focus();
@@ -2974,9 +2988,7 @@ async function openPlayedWithFullscreen(event) {
     updateRotateHint();
 
     overlay.querySelector('#played-with-fullscreen-close').addEventListener('click', close);
-    overlay.addEventListener('click', (e) => {
-        if (e.target === overlay) close();
-    });
+    closeOnBackdropClick(overlay, close);
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('fullscreenchange', onFullscreenChange);
     document.addEventListener('webkitfullscreenchange', onFullscreenChange);
@@ -4124,7 +4136,7 @@ function openAddPlayersModal(eventId, selectedIds) {
     `;
     document.body.appendChild(overlay);
     overlay.querySelector('.modal-close').addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    closeOnBackdropClick(overlay, () => overlay.remove());
 
     let allPlayers = [];
     let selected = new Set(selectedIds);
@@ -4233,7 +4245,7 @@ function openAddPlayersModal(eventId, selectedIds) {
         `;
         document.body.appendChild(dlg);
         dlg.querySelector('.modal-close').addEventListener('click', () => dlg.remove());
-        dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.remove(); });
+        closeOnBackdropClick(dlg, () => dlg.remove());
         // Focus the name field at end of pre-filled text
         const nameInput = dlg.querySelector('input[name="name"]');
         nameInput.focus();
@@ -4355,7 +4367,7 @@ function openAddTeamsModal(eventId) {
     `;
     document.body.appendChild(overlay);
     overlay.querySelector('.modal-close').addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    closeOnBackdropClick(overlay, () => overlay.remove());
 
     let allPlayers = [];
     const registeredIds = new Set();
@@ -4504,7 +4516,7 @@ function openAddTeamsModal(eventId) {
         `;
         document.body.appendChild(dlg);
         dlg.querySelector('.modal-close').addEventListener('click', () => dlg.remove());
-        dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.remove(); });
+        closeOnBackdropClick(dlg, () => dlg.remove());
         const nameInput = dlg.querySelector('input[name="name"]');
         nameInput.focus();
         nameInput.setSelectionRange(nameInput.value.length, nameInput.value.length);
@@ -4750,7 +4762,7 @@ function openCreatePlayerModal() {
     `;
     document.body.appendChild(overlay);
     overlay.querySelector('.modal-close').addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    closeOnBackdropClick(overlay, () => overlay.remove());
     const errorEl = document.getElementById('create-player-error');
     const showError = (msg) => {
         errorEl.textContent = msg;
@@ -4829,7 +4841,7 @@ function openEditPlayerModal(player) {
         showToast(msg);
     };
     overlay.querySelector('.modal-close').addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    closeOnBackdropClick(overlay, () => overlay.remove());
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         errorEl.classList.add('hidden');
@@ -5018,7 +5030,7 @@ function openManualAllotModal(eventId, courtId) {
     `;
     document.body.appendChild(overlay);
     overlay.querySelector('.modal-close').addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    closeOnBackdropClick(overlay, () => overlay.remove());
 
     let currentEventId = eventId;
     let currentCourtId = courtId;
@@ -5378,7 +5390,7 @@ function openShareModal(eventId, permission) {
     loadToken();
 
     overlay.querySelector('.modal-close').onclick = closeShareModal;
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeShareModal(); });
+    closeOnBackdropClick(overlay, closeShareModal);
 }
 
 function closeShareModal() {
@@ -5460,7 +5472,7 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
     const body = overlay.querySelector('#signup-modal-body');
     const close = () => overlay.remove();
     overlay.querySelector('.modal-close').addEventListener('click', close);
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+    closeOnBackdropClick(overlay, close);
 
     const endpoint = (path = '') => `${API_BASE}/events/${eventId}/signup${path}`;
 
