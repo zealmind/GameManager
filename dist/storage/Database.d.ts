@@ -84,13 +84,15 @@ export declare class Database {
     getPlayer(playerId: string): Player | undefined;
     getAllPlayers(): Player[];
     getPlayersByOwner(ownerId: string): Player[];
+    isPlayerVisibleTo(player: Player, userId: string | undefined): boolean;
+    getPlayersVisibleTo(userId: string): Player[];
     private assertUniquePlayerIdentity;
     createPlayer(name: string, ownerId: string, duprId?: string): Promise<Player>;
     updatePlayer(playerId: string, updates: {
         name?: string;
         duprId?: string | null;
     }): Promise<Player | undefined>;
-    findPlayerByName(name: string): Player | undefined;
+    findPlayerByName(name: string, ownerId: string): Player | undefined;
     findPlayerByDuprId(duprId: string, ownerId?: string): Player | undefined;
     getEvent(eventId: string): Event | undefined;
     getAllEvents(): Event[];

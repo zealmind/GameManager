@@ -44,10 +44,10 @@ router.get('/', authenticate, (req: AuthenticatedRequest, res) => {
   }
 });
 
-// GET /players/all - List all players (authenticated)
+// GET /players/all - My players plus everyone's players that have a DUPR ID
 router.get('/all', authenticate, async (req: AuthenticatedRequest, res) => {
   try {
-    const players = db.getAllPlayers();
+    const players = db.getPlayersVisibleTo(req.user!.id);
     res.json(players);
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
@@ -115,12 +115,16 @@ router.post('/:eventId/players', withEventAccess as any, loadEvent as any, async
       if (!player) {
         return res.status(404).json({ error: 'Player not found' });
       }
-      // Players are a shared global pool; event access is already checked above.
+      // Private players (no DUPR ID) are usable only by their owner's events.
+      if (!db.isPlayerVisibleTo(player, req.user?.id) && !db.isPlayerVisibleTo(player, event.ownerId)) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
     } else if (name) {
       const userId = req.user?.id;
+      const scopeOwner = userId || event.ownerId;
       const existing =
-        db.findPlayerByName(name) ||
-        (userId ? db.findPlayerByDuprId(name, userId) : db.findPlayerByDuprId(name));
+        db.findPlayerByName(name, scopeOwner) ||
+        db.findPlayerByDuprId(name, scopeOwner);
       if (existing) {
         player = existing;
       } else {
@@ -224,16 +228,6 @@ router.delete('/:playerId', authenticate, async (req: AuthenticatedRequest, res)
     }
     await db.deletePlayer(req.params.playerId as string);
     res.json({ success: true });
-  } catch (err) {
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-// GET /players/all - List all players (authenticated)
-router.get('/all', authenticate, async (req: AuthenticatedRequest, res) => {
-  try {
-    const players = db.getAllPlayers();
-    res.json(players);
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
   }

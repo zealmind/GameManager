@@ -618,6 +618,15 @@ class Database {
     getPlayersByOwner(ownerId) {
         return Array.from(this.players.values()).filter(p => p.ownerId === ownerId);
     }
+    // Players with a DUPR ID are shared across users; others stay private to their owner.
+    isPlayerVisibleTo(player, userId) {
+        if (userId && player.ownerId === userId)
+            return true;
+        return !!player.duprId && player.duprId.trim() !== '';
+    }
+    getPlayersVisibleTo(userId) {
+        return Array.from(this.players.values()).filter(p => this.isPlayerVisibleTo(p, userId));
+    }
     assertUniquePlayerIdentity(ownerId, name, duprId, excludePlayerId) {
         const nameKey = name.trim().toLowerCase();
         const duprKey = duprId ? duprId.trim().toLowerCase() : '';
@@ -666,19 +675,18 @@ class Database {
         await this.savePlayer(player);
         return player;
     }
-    findPlayerByName(name) {
+    // Name lookup stays within one owner's players: names aren't unique across users.
+    findPlayerByName(name, ownerId) {
         const key = name.trim().toLowerCase();
-        return Array.from(this.players.values()).find(p => p.name.trim().toLowerCase() === key);
+        return Array.from(this.players.values()).find(p => p.ownerId === ownerId && p.name.trim().toLowerCase() === key);
     }
+    // Prefers the owner's own player, then falls back to any shared (DUPR) player.
     findPlayerByDuprId(duprId, ownerId) {
         const key = duprId.trim().toLowerCase();
         if (!key)
             return undefined;
-        return Array.from(this.players.values()).find(p => {
-            if (ownerId && p.ownerId !== ownerId)
-                return false;
-            return !!p.duprId && p.duprId.trim().toLowerCase() === key;
-        });
+        const matches = Array.from(this.players.values()).filter(p => !!p.duprId && p.duprId.trim().toLowerCase() === key);
+        return (ownerId && matches.find(p => p.ownerId === ownerId)) || matches[0];
     }
     // Event operations
     getEvent(eventId) {

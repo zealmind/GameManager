@@ -366,13 +366,18 @@ async function resolveEventPlayer(req, playerId, name) {
         if (!player) {
             return { error: 'Player not found', status: 404 };
         }
-        // Players are a shared global pool; callers check event owner/moderator access.
+        // Private players (no DUPR ID) are usable only by their owner's events.
+        const eventOwnerId = req.event?.ownerId;
+        if (!db.isPlayerVisibleTo(player, req.user?.id) && !db.isPlayerVisibleTo(player, eventOwnerId)) {
+            return { error: 'Forbidden', status: 403 };
+        }
         return player;
     }
     if (name) {
         const userId = req.user?.id;
-        const existing = db.findPlayerByName(name) ||
-            (userId ? db.findPlayerByDuprId(name, userId) : db.findPlayerByDuprId(name));
+        const scopeOwner = userId || req.event?.ownerId;
+        const existing = (scopeOwner ? db.findPlayerByName(name, scopeOwner) : undefined) ||
+            db.findPlayerByDuprId(name, scopeOwner);
         if (existing) {
             return existing;
         }

@@ -43,10 +43,10 @@ router.get('/', auth_1.authenticate, (req, res) => {
         res.status(500).json({ error: 'Internal server error' });
     }
 });
-// GET /players/all - List all players (authenticated)
+// GET /players/all - My players plus everyone's players that have a DUPR ID
 router.get('/all', auth_1.authenticate, async (req, res) => {
     try {
-        const players = db.getAllPlayers();
+        const players = db.getPlayersVisibleTo(req.user.id);
         res.json(players);
     }
     catch (err) {
@@ -112,12 +112,16 @@ router.post('/:eventId/players', eventAccess_1.withEventAccess, eventAccess_1.lo
             if (!player) {
                 return res.status(404).json({ error: 'Player not found' });
             }
-            // Players are a shared global pool; event access is already checked above.
+            // Private players (no DUPR ID) are usable only by their owner's events.
+            if (!db.isPlayerVisibleTo(player, req.user?.id) && !db.isPlayerVisibleTo(player, event.ownerId)) {
+                return res.status(403).json({ error: 'Forbidden' });
+            }
         }
         else if (name) {
             const userId = req.user?.id;
-            const existing = db.findPlayerByName(name) ||
-                (userId ? db.findPlayerByDuprId(name, userId) : db.findPlayerByDuprId(name));
+            const scopeOwner = userId || event.ownerId;
+            const existing = db.findPlayerByName(name, scopeOwner) ||
+                db.findPlayerByDuprId(name, scopeOwner);
             if (existing) {
                 player = existing;
             }
@@ -217,16 +221,6 @@ router.delete('/:playerId', auth_1.authenticate, async (req, res) => {
         }
         await db.deletePlayer(req.params.playerId);
         res.json({ success: true });
-    }
-    catch (err) {
-        res.status(500).json({ error: 'Internal server error' });
-    }
-});
-// GET /players/all - List all players (authenticated)
-router.get('/all', auth_1.authenticate, async (req, res) => {
-    try {
-        const players = db.getAllPlayers();
-        res.json(players);
     }
     catch (err) {
         res.status(500).json({ error: 'Internal server error' });
