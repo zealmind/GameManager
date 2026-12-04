@@ -34,6 +34,8 @@ function isOwnerOrModerator(event: any, req: any): boolean {
 
 /** Sheet fields safe to show anyone with the link (QR served separately). */
 function publicSheet(sheet: SignupSheet, event: Event | undefined) {
+  // Payment details are only shown while signups are open — once closed nobody can enrol or mark paid.
+  const open = isAcceptingSignups(sheet, event);
   return {
     token: sheet.token,
     title: sheet.title,
@@ -42,11 +44,11 @@ function publicSheet(sheet: SignupSheet, event: Event | undefined) {
     format: sheet.format,
     details: sheet.details,
     fee: sheet.fee,
-    paymentInfo: sheet.paymentInfo,
-    hasPaymentQr: !!sheet.paymentQr,
+    paymentInfo: open ? sheet.paymentInfo : '',
+    hasPaymentQr: open && !!sheet.paymentQr,
     qrVersion: sheet.updatedAt,
     capacity: sheet.capacity,
-    open: isAcceptingSignups(sheet, event),
+    open,
     closedReason: closedReason(sheet, event),
     updatedAt: sheet.updatedAt,
   };
@@ -91,7 +93,13 @@ async function ownerView(event: Event) {
   const registeredNames = new Set(
     Array.from(event.players.values()).map(p => p.name.trim().toLowerCase()));
   return {
-    sheet: { ...publicSheet(sheet, event), openSetting: sheet.open },
+    sheet: {
+      ...publicSheet(sheet, event),
+      // The organiser always sees the payment details, even while closed.
+      paymentInfo: sheet.paymentInfo,
+      hasPaymentQr: !!sheet.paymentQr,
+      openSetting: sheet.open,
+    },
     entries: store.listEntries(event.id).map(e => ({
       ...ownerEntry(e),
       inEvent: registeredNames.has(e.name.toLowerCase()),
@@ -273,6 +281,7 @@ publicSignupRoutes.get('/:token', publicAction(async (sheet, req, res) => {
 // GET /public/signups/:token/qr - payment QR image
 publicSignupRoutes.get('/:token/qr', publicAction(async (sheet, _req, res) => {
   const match = sheet.paymentQr?.match(/^data:(image\/(?:png|jpeg|webp));base64,(.+)$/);
+  // Still served while closed: the organiser's form previews it from here.
   if (!match) return res.status(404).json({ error: 'No payment QR code' });
   res.set('Content-Type', match[1]);
   res.set('Cache-Control', 'public, max-age=300');

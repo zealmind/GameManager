@@ -198,6 +198,22 @@ describe('Signup sheet API', () => {
     expect(edit.status).toBe(403);
   });
 
+  it('hides payment details when closed', async () => {
+    const token = await createSheet({ paymentQr: PNG_1PX, paymentInfo: 'UPI: club@bank' });
+    const before = await call('GET', `/public/signups/${token}`);
+    expect(before.json.sheet).toMatchObject({ hasPaymentQr: true, paymentInfo: 'UPI: club@bank' });
+
+    await call('PUT', `/events/${eventId}/signup`, { open: false }, owner());
+    const after = await call('GET', `/public/signups/${token}`);
+    expect(after.json.sheet).toMatchObject({ hasPaymentQr: false, paymentInfo: '', open: false });
+
+    // The organiser still sees them, and visitors get them back on reopening.
+    const own = await call('GET', `/events/${eventId}/signup`, undefined, owner());
+    expect(own.json.sheet).toMatchObject({ hasPaymentQr: true, paymentInfo: 'UPI: club@bank' });
+    await call('PUT', `/events/${eventId}/signup`, { open: true }, owner());
+    expect((await call('GET', `/public/signups/${token}`)).json.sheet.hasPaymentQr).toBe(true);
+  });
+
   it('refreshing the link invalidates the old one', async () => {
     const token = await createSheet();
     const r = await call('POST', `/events/${eventId}/signup/refresh-link`, undefined, owner());

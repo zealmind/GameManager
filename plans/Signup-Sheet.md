@@ -20,7 +20,7 @@ A public link where people enrol for an event — no login needed.
 - **Paid = Enrolled, not paid = Waitlist.** Enrolled is ordered by when each person was marked paid, up to the spot limit. Paid people beyond the limit wait first (in payment order), then unpaid people (in signup order). Marking someone unpaid moves them back to the waitlist.
 - Shows the Enrolled and Waitlist lists; other people's phones are masked (`•••• 210`).
 - Edit, withdraw or mark "I've paid" (self-reported; the organiser can set it back to Not paid) for enrolments **made from the same device**: each enrolment returns a secret edit key kept in the browser's localStorage, and only its hash is stored on the server. A different device or cleared browser data cannot edit; the organiser can.
-- Closed sheet or ended event → read-only.
+- Closed sheet or ended event → read-only, and the payment QR and note are hidden (the organiser still sees them).
 - Duplicate name + phone on one sheet is rejected. Max 500 entries per sheet.
 
 ## Implementation

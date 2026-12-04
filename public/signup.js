@@ -122,7 +122,7 @@
     }
 
     function renderPayment(sheet) {
-        if (!sheet.hasPaymentQr && !sheet.paymentInfo) return '';
+        if (!sheet.open || (!sheet.hasPaymentQr && !sheet.paymentInfo)) return '';
         const qrSrc = `${API_BASE}/public/signups/${encodeURIComponent(token)}/qr?v=${encodeURIComponent(sheet.qrVersion)}`;
         return `<section class="su-card">
             <h2>Payment</h2>
