@@ -115,11 +115,7 @@ router.post('/:eventId/players', withEventAccess as any, loadEvent as any, async
       if (!player) {
         return res.status(404).json({ error: 'Player not found' });
       }
-      const isOwner = req.user && player.ownerId === req.user.id;
-      const isModerator = req.shareAccess && req.shareAccess.permission === 'moderator';
-      if (!isOwner && !isModerator) {
-        return res.status(403).json({ error: 'Forbidden' });
-      }
+      // Players are a shared global pool; event access is already checked above.
     } else if (name) {
       const userId = req.user?.id;
       const existing =

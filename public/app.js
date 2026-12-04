@@ -4147,12 +4147,36 @@ function openAddPlayersModal(eventId, selectedIds) {
         renderPlayerCheckboxes();
     });
 
-    function playerMatchesQuery(player, query) {
-        if (!query) return true;
+    const MIN_SEARCH_CHARS = 3;
+    const MAX_SEARCH_RESULTS = 30;
+
+    // Lower score = closer match; null = no match.
+    function playerMatchScore(player, query) {
         const q = query.toLowerCase();
-        if (player.name.toLowerCase().includes(q)) return true;
-        if (player.duprId && String(player.duprId).toLowerCase().includes(q)) return true;
-        return false;
+        const name = player.name.trim().toLowerCase();
+        const dupr = player.duprId ? String(player.duprId).trim().toLowerCase() : '';
+        if (name === q || (dupr && dupr === q)) return 0;
+        if (name.startsWith(q)) return 1;
+        if (dupr && dupr.startsWith(q)) return 2;
+        if (name.split(/\s+/).some(w => w.startsWith(q))) return 3;
+        if (name.includes(q)) return 4;
+        if (dupr && dupr.includes(q)) return 5;
+        return null;
+    }
+
+    // Short queries don't filter the full roster; they show only what's been picked so far.
+    function getVisiblePlayers(query) {
+        if (query.length < MIN_SEARCH_CHARS) {
+            return allPlayers
+                .filter(p => selected.has(p.id) && !selectedIds.has(p.id))
+                .sort((a, b) => a.name.localeCompare(b.name));
+        }
+        return allPlayers
+            .map(p => ({ p, score: playerMatchScore(p, query) }))
+            .filter(x => x.score !== null)
+            .sort((a, b) => a.score - b.score || a.p.name.localeCompare(b.p.name))
+            .slice(0, MAX_SEARCH_RESULTS)
+            .map(x => x.p);
     }
 
     function findExactPlayerMatch(query) {
@@ -4189,9 +4213,29 @@ function openAddPlayersModal(eventId, selectedIds) {
 
     function renderPlayerCheckboxes() {
         const container = document.getElementById('available-players-list');
-        const filtered = allPlayers.filter(p => playerMatchesQuery(p, searchQuery));
+        const filtered = getVisiblePlayers(searchQuery);
         if (!allPlayers.length) {
             container.innerHTML = '<div class="text-muted">No players yet. Type a name and press Enter or tap <strong>+</strong> to create one.</div>';
+            updateCreateBtn();
+            return;
+        }
+        if (searchQuery.length < MIN_SEARCH_CHARS) {
+            const hint = `<div class="text-muted">Type at least ${MIN_SEARCH_CHARS} letters of a name or DUPR ID to search.</div>`;
+            const pickedHtml = filtered.length
+                ? `<div class="text-muted mt-2">Selected:</div>` + filtered.map(p => `
+                    <label class="player-checkbox-row">
+                        <input type="checkbox" value="${p.id}" checked>
+                        <span>${escapeHtml(withDuprId(p.name, p))}</span>
+                    </label>`).join('')
+                : '';
+            container.innerHTML = hint + createNewRowHtml() + pickedHtml;
+            container.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+                cb.addEventListener('change', (e) => {
+                    if (e.target.checked) selected.add(e.target.value);
+                    else selected.delete(e.target.value);
+                });
+            });
+            bindCreateRow(container);
             updateCreateBtn();
             return;
         }

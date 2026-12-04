@@ -366,11 +366,7 @@ async function resolveEventPlayer(req, playerId, name) {
         if (!player) {
             return { error: 'Player not found', status: 404 };
         }
-        const isOwner = req.user && player.ownerId === req.user.id;
-        const isModerator = req.shareAccess && req.shareAccess.permission === 'moderator';
-        if (!isOwner && !isModerator) {
-            return { error: 'Forbidden', status: 403 };
-        }
+        // Players are a shared global pool; callers check event owner/moderator access.
         return player;
     }
     if (name) {
