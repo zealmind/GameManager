@@ -43,6 +43,8 @@ export class Event {
   name: string;
   /** Where the event was played; used to filter the public leaderboard. */
   city?: string;
+  /** Set to 'IMPORT' for events created from an uploaded DUPR results sheet. */
+  source?: 'IMPORT';
   format: EventFormat;
   players: Map<string, Player>; // playerId -> Player (registered in this event)
   registrations: Map<string, EventPlayerRegistration>; // playerId -> EventPlayerRegistration

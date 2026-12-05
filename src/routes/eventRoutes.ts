@@ -55,6 +55,7 @@ function prepareEventResponse(event: Event) {
     id: event.id,
     name: event.name,
     city: event.city,
+    source: event.source,
     format: event.format,
     courts: event.courts,
     totalGamesToPlay: event.totalGamesToPlay,

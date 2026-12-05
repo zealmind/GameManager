@@ -100,9 +100,13 @@
     function render(data) {
         const where = [periodLabel(), state.city || 'All cities', state.type === 'singles' ? 'Singles' : 'Doubles'].join(' · ');
         if (!data.ranked.length && !data.provisional.length) {
+            const n = data.totalGames;
+            const message = n
+                ? `${n} game${n === 1 ? '' : 's'} played here, but none of the players have a DUPR ID yet. Add DUPR IDs on the Players page to appear on the leaderboard.`
+                : 'No games recorded for these filters yet.';
             content.innerHTML = `
                 <p class="lb-scope">${escapeHtml(where)}</p>
-                <div class="lb-state">No games recorded for these filters yet.</div>`;
+                <div class="lb-state">${escapeHtml(message)}</div>`;
             return;
         }
         let html = `<p class="lb-scope">${escapeHtml(where)} · ${data.totalGames} game${data.totalGames === 1 ? '' : 's'}</p>`;

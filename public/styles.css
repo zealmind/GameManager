@@ -2156,6 +2156,28 @@ a.nav-btn {
     font-size: 13px;
 }
 
+#import-results-btn {
+    margin-top: 8px;
+    width: 100%;
+}
+
+/* Results import preview */
+.import-preview { margin-top: 12px; font-size: 13px; }
+.import-preview > .btn { margin-top: 12px; }
+.import-errors {
+    background: #fee2e2;
+    color: #991b1b;
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+}
+.import-errors ul { margin: 6px 0 0 18px; max-height: 180px; overflow-y: auto; }
+.import-totals { margin-bottom: 8px; }
+.import-table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
+.import-table th { text-align: left; font-size: 11px; text-transform: uppercase; color: var(--text-secondary); padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.import-table td { padding: 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.import-players { line-height: 1.5; }
+
 /* Dashboard */
 .dashboard-header {
     display: flex;

@@ -7,6 +7,7 @@ import authRoutes from './routes/authRoutes';
 import kocRoutes from './routes/kocRoutes';
 import signupRoutes, { publicSignupRoutes } from './routes/signupRoutes';
 import leaderboardRoutes from './routes/leaderboardRoutes';
+import importRoutes from './routes/importRoutes';
 import path from 'node:path';
 
 import { Database } from './storage/Database';
@@ -14,9 +15,13 @@ import { Database } from './storage/Database';
 const app = express();
 const PORT = process.env.PORT || 0;
 
+app.use(cors());
+
+// Results sheets can exceed the default body limit, so this route parses its own body first.
+app.use('/admin/import', express.json({ limit: '5mb' }), importRoutes);
+
 // 1mb allows a payment QR image on the signup sheet
 app.use(express.json({ limit: '1mb' }));
-app.use(cors());
 
 // Public token resolution
 app.get('/share/:token', (req, res) => {

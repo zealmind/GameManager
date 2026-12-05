@@ -470,12 +470,14 @@ function renderSuperUserBar(user) {
                 <span>View as user</span>
                 <select id="act-as-select"><option value="">Loading users…</option></select>
             </label>
+            ${user.isSuperUser ? '<button class="btn btn-secondary btn-sm" id="import-results-btn">Import results (DUPR sheet)</button>' : ''}
         </div>`;
 }
 
 async function wireSuperUserBar(user) {
     const exitBtn = document.getElementById('exit-act-as-btn');
     if (exitBtn) exitBtn.addEventListener('click', exitActAs);
+    document.getElementById('import-results-btn')?.addEventListener('click', openImportResultsModal);
     const select = document.getElementById('act-as-select');
     if (!select) return;
     try {
@@ -499,6 +501,173 @@ async function wireSuperUserBar(user) {
             select.disabled = false;
             select.value = user.id;
             showToast(`Could not switch user: ${err.message}`);
+        }
+    });
+}
+
+// ---------- Results import (super user): DUPR bulk-upload sheet → ended events ----------
+
+/** Parse CSV text into objects keyed by the header row (quotes, "" escapes, CRLF). */
+function parseCsvToObjects(text) {
+    const records = [];
+    let row = [];
+    let field = '';
+    let quoted = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (quoted) {
+            if (ch === '"' && text[i + 1] === '"') { field += '"'; i++; }
+            else if (ch === '"') quoted = false;
+            else field += ch;
+        } else if (ch === '"') quoted = true;
+        else if (ch === ',') { row.push(field); field = ''; }
+        else if (ch === '\n' || ch === '\r') {
+            if (ch === '\r' && text[i + 1] === '\n') i++;
+            row.push(field); records.push(row); row = []; field = '';
+        } else field += ch;
+    }
+    if (field !== '' || row.length) { row.push(field); records.push(row); }
+    const nonEmpty = records.filter(r => r.some(v => v.trim() !== ''));
+    if (!nonEmpty.length) return [];
+    const header = nonEmpty[0].map(h => h.trim());
+    return nonEmpty.slice(1).map(r => Object.fromEntries(header.map((h, i) => [h, r[i] ?? ''])));
+}
+
+/** UTF-8 when valid, else Windows-1252 (Excel's default CSV encoding on Windows). */
+function decodeSheetText(buffer) {
+    try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(buffer).replace(/^﻿/, '');
+    } catch {
+        return new TextDecoder('windows-1252').decode(buffer);
+    }
+}
+
+let sheetJsLoading = null;
+function loadSheetJs() {
+    if (window.XLSX) return Promise.resolve(window.XLSX);
+    if (!sheetJsLoading) {
+        sheetJsLoading = new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+            s.onload = () => resolve(window.XLSX);
+            s.onerror = () => { sheetJsLoading = null; reject(new Error('Could not load the Excel reader. Save the sheet as CSV and try again.')); };
+            document.head.appendChild(s);
+        });
+    }
+    return sheetJsLoading;
+}
+
+async function readResultsFile(file) {
+    const buffer = await file.arrayBuffer();
+    if (/\.csv$/i.test(file.name)) return parseCsvToObjects(decodeSheetText(buffer));
+    const XLSX = await loadSheetJs();
+    const wb = XLSX.read(buffer, { type: 'array' });
+    // Prefer the sheet our own Excel export names "DUPR Import"; else the first sheet.
+    const name = wb.SheetNames.find(n => n.trim().toLowerCase() === 'dupr import') || wb.SheetNames[0];
+    return XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '', raw: true });
+}
+
+function renderImportSummary(s) {
+    const errors = s.errors.length ? `
+        <div class="import-errors">
+            <strong>${s.errors.length} row${s.errors.length === 1 ? '' : 's'} need fixing — nothing will be imported until the sheet is corrected:</strong>
+            <ul>${s.errors.slice(0, 50).map(e => `<li>${e.line ? `Line ${e.line}: ` : ''}${escapeHtml(e.message)}</li>`).join('')}</ul>
+            ${s.errors.length > 50 ? `<div class="text-muted">…and ${s.errors.length - 50} more</div>` : ''}
+        </div>` : '';
+    const events = s.events.map(e => `
+        <tr>
+            <td>${escapeHtml(e.name)}${e.exists ? ' <span class="shared-badge">exists</span>' : ''}<div class="text-muted" style="font-size:11px;">${escapeHtml(e.date)} · ${e.type}${e.city ? ` · ${escapeHtml(e.city)}` : ' · no city'}</div></td>
+            <td style="text-align:right;">${e.newGames}</td>
+            <td style="text-align:right;">${e.duplicateGames || ''}</td>
+        </tr>`).join('');
+    const created = s.players.created;
+    return `
+        ${errors}
+        <div class="import-totals">${s.totals.rows} rows · ${s.totals.games} games · <strong>${s.totals.newGames} new</strong>${s.totals.duplicateGames ? ` · ${s.totals.duplicateGames} already imported` : ''}</div>
+        ${events ? `<table class="import-table"><thead><tr><th>Event</th><th style="text-align:right;">New</th><th style="text-align:right;">Dup</th></tr></thead><tbody>${events}</tbody></table>` : ''}
+        <div class="import-players">
+            ${s.players.matched} existing player${s.players.matched === 1 ? '' : 's'} matched by DUPR ID.
+            ${created.length ? `<br>${created.length} new player${created.length === 1 ? '' : 's'} will be added: ${created.map(p => escapeHtml(p.name)).join(', ')}.` : ''}
+            ${s.players.withoutDupr.length ? `<br><span class="text-danger">No DUPR ID (won't be listed on the leaderboard): ${s.players.withoutDupr.map(escapeHtml).join(', ')}</span>` : ''}
+        </div>`;
+}
+
+function openImportResultsModal() {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay active';
+    overlay.innerHTML = `
+        <div class="modal">
+            <div class="modal-header">
+                <div class="modal-title">Import results</div>
+                <button class="modal-close">&times;</button>
+            </div>
+            <p class="text-muted" style="font-size:13px; margin:0 0 12px;">Upload a DUPR bulk-upload sheet (.csv or .xlsx). Each event name + date becomes an ended event, and its games count on the public leaderboard. Re-uploading skips games already imported.</p>
+            <form id="import-results-form">
+                <div class="form-group">
+                    <label>Results sheet</label>
+                    <input type="file" name="file" accept=".csv,.xlsx,.xls" required>
+                </div>
+                <div class="form-group">
+                    <label>City <span class="text-muted" style="font-weight:400;">(optional — overrides the sheet's location)</span></label>
+                    <input type="text" name="city" maxlength="60" placeholder="Taken from the location column">
+                </div>
+                <button type="submit" class="btn btn-secondary">Preview</button>
+            </form>
+            <div id="import-preview" class="import-preview"></div>
+        </div>`;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    overlay.querySelector('.modal-close').addEventListener('click', close);
+    closeOnBackdropClick(overlay, close);
+
+    const form = overlay.querySelector('#import-results-form');
+    const preview = overlay.querySelector('#import-preview');
+    let rows = null;
+
+    const send = (commit) => api(`${API_BASE}/admin/import/results`, {
+        method: 'POST',
+        timeoutMs: 60000,
+        body: JSON.stringify({ rows, city: readCityField(new FormData(form)) || undefined, commit }),
+    });
+
+    form.querySelector('input[name="file"]').addEventListener('change', () => { rows = null; preview.innerHTML = ''; });
+    form.querySelector('input[name="city"]').addEventListener('input', () => { preview.innerHTML = ''; });
+
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const file = form.querySelector('input[name="file"]').files[0];
+        if (!file) return;
+        const btn = form.querySelector('button[type="submit"]');
+        const restore = setButtonLoading(btn, 'Checking...');
+        try {
+            rows = await readResultsFile(file);
+            if (!rows.length) throw new Error('No rows found in the sheet');
+            const summary = await send(false);
+            const canImport = !summary.errors.length && summary.totals.newGames > 0;
+            preview.innerHTML = renderImportSummary(summary) + (canImport
+                ? `<button class="btn btn-primary" id="import-commit-btn">Import ${summary.totals.newGames} game${summary.totals.newGames === 1 ? '' : 's'}</button>`
+                : (!summary.errors.length ? '<div class="text-muted">Nothing new to import.</div>' : ''));
+            overlay.querySelector('#import-commit-btn')?.addEventListener('click', async (ev) => {
+                const restoreCommit = setButtonLoading(ev.currentTarget, 'Importing...');
+                try {
+                    const done = await send(true);
+                    if (!done.committed) {
+                        restoreCommit();
+                        preview.innerHTML = renderImportSummary(done);
+                        return;
+                    }
+                    close();
+                    showToast(`Imported ${done.totals.newGames} games into ${done.events.filter(x => x.newGames).length} event(s)`);
+                    loadEventsList();
+                } catch (err) {
+                    restoreCommit();
+                    showToast(err.message);
+                }
+            });
+        } catch (err) {
+            preview.innerHTML = `<div class="import-errors">${escapeHtml(err.message)}</div>`;
+        } finally {
+            restore();
         }
     });
 }
@@ -1359,7 +1528,7 @@ async function loadEventsList() {
             <div class="list-item event-status-${lifecycle}" data-event-id="${e.id}">
                 ${endedOverlay}
                 <div style="flex:1">
-                    <div class="list-item-title">${escapeHtml(e.name)}${isShared ? ' <span class="shared-badge">Shared</span>' : ''} <span class="event-status-badge event-status-badge-${lifecycle}">${statusLabel}</span></div>
+                    <div class="list-item-title">${escapeHtml(e.name)}${e.source === 'IMPORT' ? ' <span class="shared-badge">Imported</span>' : ''}${isShared ? ' <span class="shared-badge">Shared</span>' : ''} <span class="event-status-badge event-status-badge-${lifecycle}">${statusLabel}</span></div>
                     <div class="list-item-meta">${createdLabel ? `Created ${createdLabel} | ` : ''}${e.city ? `${escapeHtml(e.city)} | ` : ''}${getEventFormatLabel(e)}${isKocEvent(e) ? '' : ` | ${e.totalGamesToPlay} games`} | ${e.courts || 0} courts</div>
                 </div>
                 <div class="list-item-actions">${actionHtml}</div>
