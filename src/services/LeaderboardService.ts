@@ -12,6 +12,7 @@ import type { Player } from '../models/Player';
  *   selected window (year / quarter / city / singles-vs-doubles). Doubles uses the
  *   team's average rating; both partners gain or lose the same amount.
  * - King of the Courts games count via their recorded winner (no points).
+ * - Only ended events count; games in active events are ignored.
  */
 
 export type LeaderboardType = 'doubles' | 'singles';
@@ -103,10 +104,15 @@ function gameDate(game: Game, event: Event): Date | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d;
 }
 
-/** Every completed game with a clear winner and equal, non-empty sides. */
+/**
+ * Every completed game with a clear winner and equal, non-empty sides — from ENDED
+ * events only. Active / not-started events (often test events) are ignored until
+ * their organiser ends them.
+ */
 function collectResultGames(events: Event[]): Array<ResultGame & { event: Event }> {
   const out: Array<ResultGame & { event: Event }> = [];
   for (const event of events) {
+    if (!event.isEnded()) continue;
     for (const game of event.gameHistory || []) {
       if (!game.completed) continue;
       const winner = gameWinner(game);

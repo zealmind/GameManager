@@ -31,7 +31,15 @@ describe('Public leaderboard', () => {
   });
 
   let gameSeq = 0;
+  /** Adds a completed game and marks the event ended (only ended events count). */
   function finished(event: Event, team1: string[], team2: string[], when: string, result: { scores?: [number, number]; winnerTeam?: 1 | 2 }): void {
+    event.startedAt = event.startedAt || new Date(when);
+    event.endedAt = new Date(when);
+    played(event, team1, team2, when, result);
+  }
+
+  /** Adds a completed game without ending the event. */
+  function played(event: Event, team1: string[], team2: string[], when: string, result: { scores?: [number, number]; winnerTeam?: 1 | 2 }): void {
     const game: Game = {
       id: `g${++gameSeq}`,
       eventId: event.id,
@@ -100,6 +108,24 @@ describe('Public leaderboard', () => {
 
     expect((await getBoard('?quarter=1')).status).toBe(400);
     expect((await getBoard('?type=mixed')).status).toBe(400);
+  });
+
+  it('ignores games from events that have not ended', async () => {
+    const p = await Promise.all(['A', 'B', 'C', 'D'].map((n, i) => db.createPlayer(n, aliceId, `E${i}`)));
+    const done = await db.createEvent('Ended', 4, 1, aliceId, 'ROTATING_DOUBLES', 'Pune');
+    finished(done, [p[0].id, p[1].id], [p[2].id, p[3].id], '2026-04-01T10:00:00Z', { scores: [11, 3] });
+    const live = await db.createEvent('Test event', 4, 1, aliceId, 'ROTATING_DOUBLES', 'Goa');
+    live.start();
+    played(live, [p[2].id, p[3].id], [p[0].id, p[1].id], '2026-04-02T10:00:00Z', { scores: [11, 0] });
+
+    let { body } = await getBoard();
+    expect(body.totalGames).toBe(1);
+    expect(body.options.cities).toEqual(['Pune']);
+    expect([...body.ranked, ...body.provisional].find((e: any) => e.name === 'A')).toMatchObject({ wins: 1, losses: 0 });
+
+    live.endedAt = new Date('2026-04-02T12:00:00Z');
+    ({ body } = await getBoard());
+    expect(body.totalGames).toBe(2);
   });
 
   it('ranks only players with the minimum number of games', async () => {
