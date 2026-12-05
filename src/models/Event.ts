@@ -23,6 +23,17 @@ export interface EventTeam {
   priority: number;
 }
 
+export const CITY_MAX_LENGTH = 60;
+
+/** Trim and collapse whitespace; empty becomes undefined. Returns 'invalid' when too long. */
+export function normalizeCity(raw: unknown): string | undefined | 'invalid' {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') return 'invalid';
+  const city = raw.trim().replace(/\s+/g, ' ');
+  if (!city) return undefined;
+  return city.length > CITY_MAX_LENGTH ? 'invalid' : city;
+}
+
 export function teamKey(playerIdA: string, playerIdB: string): string {
   return playerIdA < playerIdB ? `${playerIdA}|${playerIdB}` : `${playerIdB}|${playerIdA}`;
 }
@@ -30,6 +41,8 @@ export function teamKey(playerIdA: string, playerIdB: string): string {
 export class Event {
   id: string;
   name: string;
+  /** Where the event was played; used to filter the public leaderboard. */
+  city?: string;
   format: EventFormat;
   players: Map<string, Player>; // playerId -> Player (registered in this event)
   registrations: Map<string, EventPlayerRegistration>; // playerId -> EventPlayerRegistration

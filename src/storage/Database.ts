@@ -107,6 +107,7 @@ export class Database {
     await this.migrateAddConsecutiveGamesPlayed();
     await this.migrateAddEventCreatedAt();
     await this.migrateAddKingOfCourts();
+    await this.migrateAddEventCity();
     await this.load();
     await SignupStore.getInstance().init(this.client);
   }
@@ -124,6 +125,15 @@ export class Database {
       } catch {
         // column already exists
       }
+    }
+  }
+
+  /** City where the event was played (leaderboard filter). */
+  private async migrateAddEventCity(): Promise<void> {
+    try {
+      await this.client.execute('ALTER TABLE events ADD COLUMN city TEXT');
+    } catch {
+      // column already exists
     }
   }
 
@@ -391,10 +401,11 @@ export class Database {
     }
 
     stmts.push({
-      sql: `INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sql: `INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               name = excluded.name,
+              city = excluded.city,
               courts = excluded.courts,
               totalGamesToPlay = excluded.totalGamesToPlay,
               startedAt = excluded.startedAt,
@@ -414,6 +425,7 @@ export class Database {
         event.format || 'ROTATING_DOUBLES',
         event.createdAt ? event.createdAt.toISOString() : new Date().toISOString(),
         event.koc ? JSON.stringify(event.koc) : null,
+        event.city ?? null,
       ],
     });
 
@@ -490,7 +502,7 @@ export class Database {
       }
 
       const eventRows = await this.client.execute(
-        'SELECT id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state FROM events'
+        'SELECT id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city FROM events'
       );
       const regRows = await this.client.execute(
         'SELECT eventId, playerId, gamesPlayedCount, status, targetGames, partners, priority, nick_name, fixed_partner_id, consecutive_games_played FROM registrations'
@@ -579,6 +591,7 @@ export class Database {
         const format = (row.format as EventFormat) || 'ROTATING_DOUBLES';
         const event = new Event(row.name, Number(row.totalGamesToPlay), Number(row.courts), format);
         event.id = row.id;
+        if (row.city) event.city = row.city as string;
         event.startedAt = row.startedAt ? new Date(row.startedAt) : undefined;
         event.endedAt = row.endedAt ? new Date(row.endedAt) : undefined;
         event.createdAt = row.createdAt
@@ -774,15 +787,17 @@ export class Database {
     totalGamesToPlay: number,
     numCourts: number,
     ownerId: string,
-    format: EventFormat = 'ROTATING_DOUBLES'
+    format: EventFormat = 'ROTATING_DOUBLES',
+    city?: string
   ): Promise<Event> {
     const event = new Event(name, totalGamesToPlay, numCourts, format);
     (event as any).ownerId = ownerId;
+    if (city) event.city = city;
     event.sharedAccess = [];
     this.events.set(event.id, event);
     await this.client.execute(
-      'INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [event.id, event.name, event.courts, event.totalGamesToPlay, null, null, ownerId, event.format, event.createdAt.toISOString(), event.koc ? JSON.stringify(event.koc) : null]
+      'INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [event.id, event.name, event.courts, event.totalGamesToPlay, null, null, ownerId, event.format, event.createdAt.toISOString(), event.koc ? JSON.stringify(event.koc) : null, event.city ?? null]
     );
     return event;
   }
@@ -800,7 +815,8 @@ export class Database {
       source.totalGamesToPlay,
       source.courts,
       ownerId,
-      source.format
+      source.format,
+      source.city
     );
     if (source.isKingOfCourts() && source.koc) {
       event.koc = {

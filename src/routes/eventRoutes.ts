@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { Database } from '../storage/Database';
-import { Event, type EventFormat } from '../models/Event';
+import { Event, normalizeCity, CITY_MAX_LENGTH, type EventFormat } from '../models/Event';
 import { Player } from '../models/Player';
 import { authenticate, AuthenticatedRequest, ShareAccess } from '../middleware/auth';
 import { withEventAccess, loadEvent } from '../middleware/eventAccess';
@@ -54,6 +54,7 @@ function prepareEventResponse(event: Event) {
   return {
     id: event.id,
     name: event.name,
+    city: event.city,
     format: event.format,
     courts: event.courts,
     totalGamesToPlay: event.totalGamesToPlay,
@@ -83,6 +84,10 @@ function prepareEventResponse(event: Event) {
 router.post('/', authenticate, async (req: AuthenticatedRequest, res) => {
   try {
     const { name, totalGamesToPlay, numCourts, format, kocSettings } = req.body;
+    const city = normalizeCity(req.body?.city);
+    if (city === 'invalid') {
+      return res.status(400).json({ error: `City must be text of at most ${CITY_MAX_LENGTH} characters` });
+    }
     const eventFormat: EventFormat = format || 'ROTATING_DOUBLES';
     if (!VALID_EVENT_FORMATS.includes(eventFormat)) {
       return res.status(400).json({ error: 'Invalid format. Must be ROTATING_DOUBLES, FIXED_PARTNER_DOUBLES, SINGLES_ROUND_ROBIN, or KING_OF_COURTS' });
@@ -98,7 +103,7 @@ router.post('/', authenticate, async (req: AuthenticatedRequest, res) => {
       }
     }
     const ownerId = req.user!.id;
-    const event = await db.createEvent(name, isKoc ? 0 : totalGamesToPlay, numCourts, ownerId, eventFormat);
+    const event = await db.createEvent(name, isKoc ? 0 : totalGamesToPlay, numCourts, ownerId, eventFormat, city);
     if (isKoc && kocSettings && typeof kocSettings === 'object') {
       const result = event.updateKocSettings(pickKocSettings(kocSettings));
       if (result.ok) await db.persistEvent(event.id);
@@ -189,8 +194,9 @@ router.patch('/:eventId', withEventAccess as any, loadEvent as any, async (req: 
       || Object.prototype.hasOwnProperty.call(req.body || {}, 'numCourts');
     const hasGames = Object.prototype.hasOwnProperty.call(req.body || {}, 'totalGamesToPlay');
     const hasKoc = Object.prototype.hasOwnProperty.call(req.body || {}, 'kocSettings');
+    const hasCity = Object.prototype.hasOwnProperty.call(req.body || {}, 'city');
 
-    if (!hasName && !hasCourts && !hasGames && !hasKoc) {
+    if (!hasName && !hasCourts && !hasGames && !hasKoc && !hasCity) {
       return res.status(400).json({ error: 'No updatable fields provided' });
     }
     if (hasKoc && !event.isKingOfCourts()) {
@@ -206,6 +212,18 @@ router.patch('/:eventId', withEventAccess as any, loadEvent as any, async (req: 
         return res.status(400).json({ error: 'Missing required field: name' });
       }
       event.name = name;
+    }
+
+    // City is owner-only and stays editable after the event ends (to tag past events).
+    if (hasCity) {
+      if (!isOwner) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      const city = normalizeCity(req.body.city);
+      if (city === 'invalid') {
+        return res.status(400).json({ error: `City must be text of at most ${CITY_MAX_LENGTH} characters` });
+      }
+      event.city = city;
     }
 
     const paramUpdate: { courts?: number; totalGamesToPlay?: number } = {};

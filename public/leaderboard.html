@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Q-Series Leaderboard</title>
+    <meta name="description" content="Q-Series pickleball leaderboard across all Q-Series events. Play for fun &amp; climb to win.">
+    <meta property="og:title" content="Q-Series Leaderboard">
+    <meta property="og:description" content="Play for fun &amp; climb to win. Rankings across all Q-Series events.">
+    <meta property="og:image" content="https://gamemanager-frontend.vercel.app/qseries-banner.jpg">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" type="image/png" href="qseries-favicon.png">
+    <link rel="apple-touch-icon" href="qseries-logo-180.png">
+    <link rel="stylesheet" href="leaderboard.css">
+</head>
+<body>
+    <main class="lb-page">
+        <div class="lb-hero">
+            <img class="lb-hero-bg" src="qseries-banner.jpg" alt="" aria-hidden="true">
+            <img class="lb-hero-img" src="qseries-banner.jpg" alt="The Qualifier Q-Series: Play for fun &amp; climb to win">
+        </div>
+        <header class="lb-header">
+            <h1>Q-Series Leaderboard</h1>
+            <p class="lb-sub">Across all Q-Series events · players with a DUPR ID</p>
+        </header>
+
+        <div class="lb-tabs" role="tablist" aria-label="Game type">
+            <button type="button" class="lb-tab active" data-type="doubles" role="tab" aria-selected="true">Doubles</button>
+            <button type="button" class="lb-tab" data-type="singles" role="tab" aria-selected="false">Singles</button>
+        </div>
+
+        <div class="lb-filters">
+            <label class="lb-field">
+                <span>Year</span>
+                <select id="lb-year"><option value="">All time</option></select>
+            </label>
+            <label class="lb-field">
+                <span>Quarter</span>
+                <select id="lb-quarter" disabled>
+                    <option value="">Full year</option>
+                    <option value="1">Q1 (Jan–Mar)</option>
+                    <option value="2">Q2 (Apr–Jun)</option>
+                    <option value="3">Q3 (Jul–Sep)</option>
+                    <option value="4">Q4 (Oct–Dec)</option>
+                </select>
+            </label>
+            <label class="lb-field">
+                <span>City</span>
+                <select id="lb-city"><option value="">All cities</option></select>
+            </label>
+        </div>
+
+        <div id="lb-content" aria-live="polite">
+            <div class="lb-state"><div class="lb-spinner" aria-hidden="true"></div>Loading leaderboard…</div>
+        </div>
+
+        <footer class="lb-footer">
+            <p>Rating is Elo-style (everyone starts at 1000) and is calculated only from games in the selected period and city.
+            Doubles uses the team's average rating. King of the Courts games count as a win or loss without points.</p>
+            <a href="/" class="lb-home">Open GameManager</a>
+        </footer>
+    </main>
+
+    <script id="config" type="application/json">
+      {"apiBase": "API_BASE_PLACEHOLDER"}
+    </script>
+    <script>
+      (function() {
+        const configEl = document.getElementById('config');
+        if (configEl && configEl.textContent) {
+          try {
+            const cfg = JSON.parse(configEl.textContent);
+            if (cfg.apiBase && cfg.apiBase !== 'API_BASE_PLACEHOLDER') {
+              window.__API_BASE__ = cfg.apiBase;
+            }
+          } catch (e) {}
+        }
+      })();
+    </script>
+    <script src="leaderboard.js"></script>
+</body>
+</html>

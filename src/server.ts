@@ -6,6 +6,7 @@ import gameRoutes from './routes/gameRoutes';
 import authRoutes from './routes/authRoutes';
 import kocRoutes from './routes/kocRoutes';
 import signupRoutes, { publicSignupRoutes } from './routes/signupRoutes';
+import leaderboardRoutes from './routes/leaderboardRoutes';
 import path from 'node:path';
 
 import { Database } from './storage/Database';
@@ -34,6 +35,9 @@ app.get('/share/:token', (req, res) => {
 
 // Public signup sheet (no login)
 app.use('/public/signups', publicSignupRoutes);
+
+// Public leaderboard across all events (no login)
+app.use('/public/leaderboard', leaderboardRoutes);
 
 // Serve static frontend
 app.use(express.static(path.join(process.cwd(), 'public')));

@@ -1,0 +1,145 @@
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { Database } from '../storage/Database';
+import { signJwt } from '../middleware/auth';
+import type { Game } from '../models/Game';
+import type { Event } from '../models/Event';
+import app from '../server';
+
+describe('Public leaderboard', () => {
+  let server: Server;
+  let base: string;
+  let db: Database;
+  let aliceId: string;
+  let bobId: string;
+
+  beforeAll(async () => {
+    db = Database.getInstance();
+    await db.init();
+    server = app.listen(0);
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterAll(async () => {
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  beforeEach(async () => {
+    await db.clear();
+    aliceId = (await db.createUser('alice@test.local', 'Alice', 'local')).id;
+    bobId = (await db.createUser('bob@test.local', 'Bob', 'local')).id;
+  });
+
+  let gameSeq = 0;
+  function finished(event: Event, team1: string[], team2: string[], when: string, result: { scores?: [number, number]; winnerTeam?: 1 | 2 }): void {
+    const game: Game = {
+      id: `g${++gameSeq}`,
+      eventId: event.id,
+      gameNumber: gameSeq,
+      courtId: 1,
+      players: { team1, team2 },
+      scores: result.scores,
+      winnerTeam: result.winnerTeam,
+      createdAt: new Date(when),
+      completed: true,
+      started: true,
+      completedAt: new Date(when),
+    };
+    event.gameHistory.push(game);
+  }
+
+  async function getBoard(query = '') {
+    const res = await fetch(`${base}/public/leaderboard${query}`);
+    return { status: res.status, body: await res.json() as any };
+  }
+
+  it('is public, merges players across owners by DUPR ID and hides players without one', async () => {
+    // Alice's copy and Bob's copy of the same person (DUPR ID differs only in case/spaces).
+    const a1 = await db.createPlayer('Asha', aliceId, 'abc123');
+    const b1 = await db.createPlayer('Asha K', bobId, ' ABC123 ');
+    const a2 = await db.createPlayer('Ravi', aliceId, 'RAVI1');
+    const a3 = await db.createPlayer('Mina', aliceId, 'MINA1');
+    const anon = await db.createPlayer('Guest', aliceId);
+
+    const e1 = await db.createEvent('Alice Event', 4, 1, aliceId, 'ROTATING_DOUBLES', 'Bengaluru');
+    finished(e1, [a1.id, a2.id], [a3.id, anon.id], '2026-02-10T10:00:00Z', { scores: [11, 5] });
+    const e2 = await db.createEvent('Bob KOC', 0, 3, bobId, 'KING_OF_COURTS', 'Chennai');
+    finished(e2, [b1.id, a3.id], [a2.id, anon.id], '2026-05-10T10:00:00Z', { winnerTeam: 1 });
+
+    const { status, body } = await getBoard();
+    expect(status).toBe(200);
+    expect(body.totalGames).toBe(2);
+    const all = [...body.ranked, ...body.provisional];
+    expect(all.map((e: any) => e.name).sort()).toEqual(['Asha K', 'Mina', 'Ravi']);
+    const asha = all.find((e: any) => e.name === 'Asha K'); // latest name wins
+    expect(asha).toMatchObject({ games: 2, wins: 2, losses: 0, events: 2, pointDiff: 6, scoredGames: 1 });
+    expect(asha.rating).toBeGreaterThan(1000);
+    expect(all.find((e: any) => e.name === 'Ravi')).toMatchObject({ wins: 1, losses: 1 });
+    expect(body.options.cities).toEqual(['Bengaluru', 'Chennai']);
+    expect(body.options.years).toEqual([2026]);
+    // No DUPR IDs are exposed publicly.
+    expect(JSON.stringify(body)).not.toMatch(/abc123|RAVI1/i);
+  });
+
+  it('filters by year, quarter, city and singles/doubles', async () => {
+    const p = await Promise.all(['P1', 'P2', 'P3', 'P4'].map((n, i) => db.createPlayer(n, aliceId, `D${i}`)));
+    const e = await db.createEvent('Mixed', 4, 1, aliceId, 'ROTATING_DOUBLES', 'Pune');
+    finished(e, [p[0].id, p[1].id], [p[2].id, p[3].id], '2025-11-01T10:00:00Z', { scores: [11, 9] });
+    finished(e, [p[0].id, p[2].id], [p[1].id, p[3].id], '2026-01-15T10:00:00Z', { scores: [7, 11] });
+    const s = await db.createEvent('Singles', 4, 1, aliceId, 'SINGLES_ROUND_ROBIN', 'Mumbai');
+    finished(s, [p[0].id], [p[1].id], '2026-01-20T10:00:00Z', { scores: [11, 2] });
+
+    expect((await getBoard('?year=2026')).body.totalGames).toBe(1);
+    expect((await getBoard('?year=2025&quarter=4')).body.totalGames).toBe(1);
+    expect((await getBoard('?year=2026&quarter=2')).body.totalGames).toBe(0);
+    expect((await getBoard('?city=pune')).body.totalGames).toBe(2);
+    expect((await getBoard('?city=Mumbai')).body.totalGames).toBe(0);
+    const singles = await getBoard('?type=singles&city=Mumbai');
+    expect(singles.body.totalGames).toBe(1);
+    expect(singles.body.provisional.map((x: any) => x.name)).toEqual(['P1', 'P2']);
+
+    expect((await getBoard('?quarter=1')).status).toBe(400);
+    expect((await getBoard('?type=mixed')).status).toBe(400);
+  });
+
+  it('ranks only players with the minimum number of games', async () => {
+    const p = await Promise.all(['A', 'B', 'C', 'D', 'E'].map((n, i) => db.createPlayer(n, aliceId, `R${i}`)));
+    const e = await db.createEvent('Ladder', 4, 1, aliceId);
+    for (let i = 0; i < 5; i++) {
+      finished(e, [p[0].id, p[1].id], [p[2].id, p[3].id], `2026-03-0${i + 1}T10:00:00Z`, { scores: [11, 4] });
+    }
+    finished(e, [p[4].id, p[0].id], [p[2].id, p[3].id], '2026-03-09T10:00:00Z', { scores: [11, 8] });
+
+    const { body } = await getBoard();
+    expect(body.ranked.map((x: any) => x.name).sort()).toEqual(['A', 'B', 'C', 'D']);
+    expect(body.ranked[0].name).toBe('A'); // same as B, plus one extra win
+    expect(body.ranked[0].rank).toBe(1);
+    expect(body.provisional.map((x: any) => x.name)).toEqual(['E']);
+  });
+
+  it('lets the owner set the event city, including after the event has ended', async () => {
+    const token = signJwt(aliceId);
+    const created = await fetch(`${base}/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ name: 'E', totalGamesToPlay: 4, numCourts: 1, city: '  New   Delhi ' }),
+    }).then(r => r.json() as any);
+    expect(created.city).toBe('New Delhi');
+
+    db.getEvent(created.id)!.endedAt = new Date();
+    const patched = await fetch(`${base}/events/${created.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ city: 'Gurugram' }),
+    });
+    expect(patched.status).toBe(200);
+    expect(((await patched.json()) as any).city).toBe('Gurugram');
+
+    const tooLong = await fetch(`${base}/events/${created.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ city: 'x'.repeat(61) }),
+    });
+    expect(tooLong.status).toBe(400);
+  });
+});

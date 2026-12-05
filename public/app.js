@@ -383,7 +383,7 @@ function bindCourtScoreExpand(container, eventId) {
 }
 
 const app = document.getElementById('main-content');
-const navBtns = document.querySelectorAll('.nav-btn');
+const navBtns = document.querySelectorAll('.nav-btn[data-view]');
 
 function getToken() {
   return localStorage.getItem('gm_token');
@@ -1360,7 +1360,7 @@ async function loadEventsList() {
                 ${endedOverlay}
                 <div style="flex:1">
                     <div class="list-item-title">${escapeHtml(e.name)}${isShared ? ' <span class="shared-badge">Shared</span>' : ''} <span class="event-status-badge event-status-badge-${lifecycle}">${statusLabel}</span></div>
-                    <div class="list-item-meta">${createdLabel ? `Created ${createdLabel} | ` : ''}${getEventFormatLabel(e)}${isKocEvent(e) ? '' : ` | ${e.totalGamesToPlay} games`} | ${e.courts || 0} courts</div>
+                    <div class="list-item-meta">${createdLabel ? `Created ${createdLabel} | ` : ''}${e.city ? `${escapeHtml(e.city)} | ` : ''}${getEventFormatLabel(e)}${isKocEvent(e) ? '' : ` | ${e.totalGamesToPlay} games`} | ${e.courts || 0} courts</div>
                 </div>
                 <div class="list-item-actions">${actionHtml}</div>
             </div>
@@ -1381,7 +1381,11 @@ async function loadEventsList() {
         container.querySelectorAll('.rename-event-btn').forEach(btn => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                openRenameEventModal(btn.dataset.eventId, btn.dataset.eventName || '');
+                openRenameEventModal(
+                    btn.dataset.eventId,
+                    btn.dataset.eventName || '',
+                    allEvents.find(x => x.id === btn.dataset.eventId)?.city || ''
+                );
             });
         });
         container.querySelectorAll('.edit-event-btn').forEach(btn => {
@@ -1394,6 +1398,7 @@ async function loadEventsList() {
                     totalGamesToPlay: parseInt(btn.dataset.eventGames, 10) || 1,
                     format: btn.dataset.eventFormat || 'ROTATING_DOUBLES',
                     ownerId: btn.dataset.eventOwner || '',
+                    city: allEvents.find(x => x.id === btn.dataset.eventId)?.city,
                     startedAt: allEvents.find(x => x.id === btn.dataset.eventId)?.startedAt,
                     koc: allEvents.find(x => x.id === btn.dataset.eventId)?.koc,
                 }, { onSaved: () => loadEventsList() });
@@ -1466,6 +1471,7 @@ function openCreateEventModal() {
                     <label>Event Name</label>
                     <input type="text" name="name" required placeholder="e.g. Friday Night Pickleball">
                 </div>
+                ${cityFieldHtml('')}
                 <div class="form-group">
                     <label>Event Format</label>
                     <select name="format" id="event-format-select">
@@ -1522,6 +1528,7 @@ function openCreateEventModal() {
         const format = fd.get('format') || 'ROTATING_DOUBLES';
         const isKoc = format === 'KING_OF_COURTS';
         const crownStartRound = parseInt(fd.get('crownStartRound'), 10);
+        const city = readCityField(fd);
 
         if (!name) {
             showToast('Event Name is required');
@@ -1551,8 +1558,8 @@ function openCreateEventModal() {
             await api(`${API_BASE}/events`, {
                 method: 'POST',
                 body: JSON.stringify(isKoc
-                    ? { name, numCourts, format, kocSettings: { crownStartRound } }
-                    : { name, totalGamesToPlay, numCourts, format })
+                    ? { name, city, numCourts, format, kocSettings: { crownStartRound } }
+                    : { name, city, totalGamesToPlay, numCourts, format })
             });
             overlay.remove();
             loadEventsList();
@@ -1561,6 +1568,19 @@ function openCreateEventModal() {
             showToast(err.message);
         }
     });
+}
+
+/** City input shared by the create / edit / rename event forms (owner-only; feeds the public leaderboard). */
+function cityFieldHtml(value) {
+    return `
+                <div class="form-group">
+                    <label>City <span class="text-muted" style="font-weight:400;">(optional, used by the leaderboard)</span></label>
+                    <input type="text" name="city" maxlength="60" placeholder="e.g. Bengaluru" value="${escapeHtml(value || '')}">
+                </div>`;
+}
+
+function readCityField(fd) {
+    return String(fd.get('city') || '').trim().replace(/\s+/g, ' ');
 }
 
 function gamesPerPlayerLabel(format) {
@@ -1596,7 +1616,8 @@ function openEditEventSettingsModal(event, { onSaved } = {}) {
                 <div class="form-group">
                     <label>Event Name</label>
                     <input type="text" name="name" required value="${escapeHtml(event.name || '')}">
-                </div>` : ''}
+                </div>
+                ${cityFieldHtml(event.city)}` : ''}
                 <div class="form-group">
                     <label>Event Format</label>
                     <input type="text" value="${escapeHtml(getEventFormatLabel(event))}" disabled>
@@ -1632,6 +1653,7 @@ function openEditEventSettingsModal(event, { onSaved } = {}) {
                 return;
             }
             body.name = name;
+            body.city = readCityField(fd);
         }
         const totalGamesToPlay = parseInt(fd.get('totalGamesToPlay'), 10);
         const numCourts = parseInt(fd.get('numCourts'), 10);
@@ -1682,7 +1704,8 @@ function openEditKocEventModal(event, { onSaved } = {}) {
                 <div class="form-group">
                     <label>Event Name</label>
                     <input type="text" name="name" required value="${escapeHtml(event.name || '')}">
-                </div>` : ''}
+                </div>
+                ${cityFieldHtml(event.city)}` : ''}
                 <div class="form-group">
                     <label>Event Format</label>
                     <input type="text" value="King of the Courts" disabled>
@@ -1711,6 +1734,7 @@ function openEditKocEventModal(event, { onSaved } = {}) {
             const name = (fd.get('name') || '').trim();
             if (!name) { showToast('Event Name is required'); return; }
             body.name = name;
+            body.city = readCityField(fd);
         }
         if (!started) {
             const numCourts = parseInt(fd.get('numCourts'), 10);
@@ -1734,7 +1758,7 @@ function openEditKocEventModal(event, { onSaved } = {}) {
     });
 }
 
-function openRenameEventModal(eventId, currentName) {
+function openRenameEventModal(eventId, currentName, currentCity = '') {
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay active';
     overlay.innerHTML = `
@@ -1748,6 +1772,7 @@ function openRenameEventModal(eventId, currentName) {
                     <label>Event Name</label>
                     <input type="text" name="name" required value="${escapeHtml(currentName)}">
                 </div>
+                ${cityFieldHtml(currentCity)}
                 <button type="submit" class="btn btn-primary">Save</button>
             </form>
         </div>
@@ -1762,7 +1787,8 @@ function openRenameEventModal(eventId, currentName) {
     }
     document.getElementById('rename-event-form').addEventListener('submit', async (e) => {
         e.preventDefault();
-        const name = (new FormData(e.target).get('name') || '').trim();
+        const fd = new FormData(e.target);
+        const name = (fd.get('name') || '').trim();
         if (!name) {
             showToast('Event Name is required');
             return;
@@ -1770,7 +1796,7 @@ function openRenameEventModal(eventId, currentName) {
         try {
             await api(`${API_BASE}/events/${eventId}`, {
                 method: 'PATCH',
-                body: JSON.stringify({ name })
+                body: JSON.stringify({ name, city: readCityField(fd) })
             });
             overlay.remove();
             loadEventsList();

@@ -196,6 +196,24 @@ body.hide-bottom-nav .bottom-nav {
     color: var(--primary);
 }
 
+a.nav-btn {
+    text-decoration: none;
+}
+
+.welcome-leaderboard-link {
+    position: absolute;
+    bottom: calc(10% + env(safe-area-inset-bottom, 0px));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    color: white;
+    font-size: 15px;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    white-space: nowrap;
+}
+
 .nav-icon {
     font-size: 20px;
 }
