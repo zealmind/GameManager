@@ -33,6 +33,22 @@ export interface KocState {
   waitAreas: KocWaitAreas;
   /** Wait areas before the current allotment (used to cancel an allotment). */
   prevWaitAreas?: KocWaitAreas;
+  /** Round 1 placements chosen by hand; allotting round 1 fills the remaining spots at random. */
+  plan?: KocPlan;
+}
+
+/**
+ * Round 1 spots. Each court has 4 spots: 0-1 are Team 1, 2-3 are Team 2.
+ * Each wait area has one spot per seat (the bottom one also has a spot per extra player).
+ * An empty spot is null.
+ */
+export interface KocPlan {
+  courts: Record<number, Array<string | null>>;
+  waits: Record<number, Array<string | null>>;
+}
+
+export function emptyKocPlan(): KocPlan {
+  return { courts: {}, waits: {} };
 }
 
 export interface KocCourtResult {
@@ -63,6 +79,7 @@ export function createKocState(settings?: Partial<KocSettings>): KocState {
     autoSettings: true,
     round: 0,
     waitAreas: {},
+    plan: emptyKocPlan(),
   };
 }
 
@@ -178,27 +195,96 @@ function shuffle<T>(items: T[], rng: Rng): T[] {
   return arr;
 }
 
-/** Round 1: random placement on courts, then wait seats top-down, extras queue at the bottom. */
-export function seedFirstRound(settings: KocSettings, courts: number, playerIds: string[], rng: Rng = Math.random): KocLineup {
+/**
+ * How many round 1 spots an area has: 4 on a court, and the wait seats the settings
+ * give that court. Extra players beyond the seats are not placed by hand; they
+ * queue at the bottom court at random.
+ */
+export function planAreaCapacity(
+  settings: KocSettings,
+  courts: number,
+  _players: number,
+  area: 'court' | 'wait',
+  courtId: number
+): number {
+  if (area === 'court') return 4;
+  return waitSeatsForCourt(settings, courts, courtId);
+}
+
+/**
+ * Round 1: keep every hand-placed player in their spot, then fill the empty court
+ * spots, then the empty wait spots top-down, at random. Extras queue at the bottom.
+ * Court players come back in spot order: [Team 1, Team 1, Team 2, Team 2].
+ */
+export function seedFirstRound(
+  settings: KocSettings,
+  courts: number,
+  playerIds: string[],
+  rng: Rng = Math.random,
+  plan?: KocPlan
+): KocLineup {
   const check = checkPlayerCount(settings, courts, playerIds.length);
   if (!check.ok) throw new Error(check.error);
 
-  const order = shuffle(playerIds, rng);
+  const eligible = new Set(playerIds);
+  const placed = new Set<string>();
+  const keep = (spots: Array<string | null> | undefined, size: number): Array<string | null> => {
+    const out: Array<string | null> = [];
+    for (let i = 0; i < size; i++) {
+      const id = spots?.[i] ?? null;
+      if (id && eligible.has(id) && !placed.has(id)) {
+        placed.add(id);
+        out.push(id);
+      } else {
+        out.push(null);
+      }
+    }
+    return out;
+  };
+
+  const courtSpots: Record<number, Array<string | null>> = {};
+  const waitSpots: Record<number, Array<string | null>> = {};
+  for (let c = 1; c <= courts; c++) courtSpots[c] = keep(plan?.courts[c], 4);
+  for (let c = 1; c <= courts; c++) {
+    waitSpots[c] = keep(plan?.waits[c], planAreaCapacity(settings, courts, playerIds.length, 'wait', c));
+  }
+
+  const pool = shuffle(playerIds.filter(id => !placed.has(id)), rng);
+  const fill = (spots: Array<string | null>, limit: number) => {
+    for (let i = 0; i < limit; i++) {
+      if (spots[i] === null && pool.length) spots[i] = pool.shift()!;
+    }
+  };
+  for (let c = 1; c <= courts; c++) fill(courtSpots[c], 4);
+  for (let c = 1; c <= courts; c++) fill(waitSpots[c], waitSpots[c].length);
+
   const courtPlayers: Record<number, string[]> = {};
   const waitAreas: KocWaitAreas = {};
-  let i = 0;
   for (let c = 1; c <= courts; c++) {
-    courtPlayers[c] = order.slice(i, i + 4);
-    i += 4;
+    if (courtSpots[c].some(id => id === null)) throw new Error(`Not enough players to fill court ${c}`);
+    courtPlayers[c] = courtSpots[c] as string[];
+    waitAreas[c] = waitSpots[c].filter((id): id is string => id !== null);
+    if (waitAreas[c].length < waitSeatsForCourt(settings, courts, c)) {
+      throw new Error(`Not enough players to fill the wait area at court ${c}`);
+    }
   }
-  for (let c = 1; c <= courts; c++) {
-    const seats = waitSeatsForCourt(settings, courts, c);
-    waitAreas[c] = order.slice(i, i + seats);
-    i += seats;
-  }
-  // Extras join the bottom queue
-  waitAreas[courts] = [...waitAreas[courts], ...order.slice(i)];
+  // Extra players queue behind the bottom wait seats
+  waitAreas[courts] = [...waitAreas[courts], ...pool];
   return { courtPlayers, waitAreas };
+}
+
+/**
+ * After a wait-settings change: move the waiting players into the new wait areas,
+ * keeping their order (top court first, bottom queue last). Seats fill top-down and
+ * anyone left over queues at the bottom court.
+ */
+export function redistributeWaitAreas(settings: KocSettings, courts: number, waitAreas: KocWaitAreas): KocWaitAreas {
+  const queue: string[] = [];
+  for (let c = 1; c <= courts; c++) queue.push(...(waitAreas[c] || []));
+  const out: KocWaitAreas = {};
+  for (let c = 1; c <= courts; c++) out[c] = queue.splice(0, waitSeatsForCourt(settings, courts, c));
+  out[courts] = [...out[courts], ...queue];
+  return out;
 }
 
 /** Compute who plays where in the next round from the last round's results. */

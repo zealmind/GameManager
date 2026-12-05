@@ -46,6 +46,19 @@ Seats = 4n + 2·[top-wait] + 2·(n−2)·[demotion-wait] + bottom seats, where b
 
 Recommendation: among valid setting combinations, pick the one whose seats equal the player count exactly; otherwise the largest seat count below the player count that lets extras queue (bottom-loser Wait). Ties prefer, in order: court demotion Wait, bottom-loser Wait, top-winner Wait, demote-to-bottom Wait.
 
+### Changing wait settings during the event
+
+- Organisers can change the wait settings (or apply the recommended ones) at any time during the event, as long as the player count fits the new settings.
+- The waiting players are moved into the new wait areas in their current order (top court first, bottom queue last): seats fill top-down and anyone left over queues at the bottom. Players on court are not moved. An unstarted allotment's cancel state is moved the same way.
+
+### Round 1 lineup
+
+- Round 1 only, after the event starts and before round 1 is allotted.
+- Every court has 4 spots (2 on Team 1, 2 on Team 2). Every wait area has exactly the seats the settings give it (2 at the top and middle courts, 2 or 4 at the bottom; none when that wait is set to No wait). Extra players beyond the seats are not placed by hand; they queue behind the bottom seats at random.
+- Tap a player, then tap a spot. A taken spot swaps the two players; a player from the Unplaced list sends the occupant back to Unplaced. Tapping Unplaced takes a player out. **Clear** empties every spot.
+- **Allot Round 1** keeps every placed player in their exact spot (including side) and fills only the empty spots at random: courts first, then wait seats top-down, then the bottom queue.
+- Cancelling round 1 keeps the placements. The round 1 swaps after allotting still work.
+
 ### Ranking
 
 1. Crown points (wins on court 1 in rounds ≥ crown start round)

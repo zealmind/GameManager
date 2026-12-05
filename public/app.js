@@ -2362,6 +2362,8 @@ function renderRegistrationPhase(event, status) {
 
 /** Round 1 manual adjustment: first tapped player id (survives poll re-renders). */
 let kocSwapSelection = null;
+/** Player picked in the round 1 lineup planner, waiting for a destination tap. */
+let kocPlanSelection = null;
 
 const KOC_SETTING_DEFS = [
     { key: 'courtDemotionWait', label: 'Court demotion', hint: 'Losers moving down a court sit one game first' },
@@ -2399,7 +2401,7 @@ function renderKocSetupPanel(event, status) {
     let messageHtml = '';
     if (koc.playerCount.ok) {
         const extra = koc.playerCount.extras;
-        messageHtml = `<div class="koc-msg koc-msg-ok">Ready: ${players} players fill ${courts} courts and ${koc.seats - courts * 4} wait seats.${extra ? ` ${extra} extra player${extra > 1 ? 's' : ''} queue at the bottom court.` : ''}</div>`;
+        messageHtml += `<div class="koc-msg koc-msg-ok">Ready: ${players} players fill ${courts} courts and ${koc.seats - courts * 4} wait seats.${extra ? ` ${extra} extra player${extra > 1 ? 's' : ''} queue at the bottom court.` : ''}</div>`;
     } else {
         const tips = [];
         if (players < koc.seats) {
@@ -2412,7 +2414,7 @@ function renderKocSetupPanel(event, status) {
         } else if (!koc.recommended) {
             tips.push(`${players} players is too few for ${courts} courts. Add players (at least ${courts * 4 + 2}, or exactly ${courts * 4} with no waits).`);
         }
-        messageHtml = `<div class="koc-msg koc-msg-warn">${escapeHtml(koc.playerCount.error || 'Player count does not match the settings')}<div class="koc-msg-tips">${tips.map(t => `<div>${t}</div>`).join('')}</div></div>`;
+        messageHtml += `<div class="koc-msg koc-msg-warn">${escapeHtml(koc.playerCount.error || 'Player count does not match the settings')}<div class="koc-msg-tips">${tips.map(t => `<div>${t}</div>`).join('')}</div></div>`;
     }
 
     const settingRows = KOC_SETTING_DEFS.map(d => {
@@ -2463,6 +2465,25 @@ function renderKocSetupPanel(event, status) {
             ${!usingRecommended && koc.recommended ? '<button type="button" class="btn btn-secondary btn-sm mt-2" id="koc-use-recommended">Use recommended settings</button>' : ''}
         </div>
     `;
+}
+
+/** Remembers whether the in-event Wait settings section is expanded. */
+let kocLiveSettingsOpen = false;
+
+/** During the event: current wait settings, editable by organisers (waiting players move to the new wait areas). */
+function renderKocLiveSettings(event, status) {
+    const koc = status.koc;
+    if (!koc || status.isEnded) return '';
+    const summary = escapeHtml(kocSettingsSummary(koc.settings));
+    if (accessMode === 'viewer') {
+        return `<div class="koc-live-settings-line">Wait settings: ${summary}</div>`;
+    }
+    return `
+        <details class="koc-live-settings" ${kocLiveSettingsOpen ? 'open' : ''}>
+            <summary>Wait settings <span class="koc-live-settings-summary">${summary}</span></summary>
+            <div class="koc-live-settings-note">Changing a wait setting moves the waiting players into the new wait areas, in their current order (top court first). Players on court are not moved.</div>
+            ${renderKocSetupPanel({ courts: status.numCourts }, status)}
+        </details>`;
 }
 
 function renderKocRegistrationPhase(event, status) {
@@ -2521,6 +2542,88 @@ function renderKocNetResult(game, { correction = false } = {}) {
     return `<div class="koc-win-row">${btn(1)}${btn(2)}</div>`;
 }
 
+const KOC_PLAN_HINT = 'Optional: tap a player, then tap the spot for them (court side or wait area). Allot fills the empty spots at random.';
+
+function kocPlanHint(name) {
+    return name
+        ? `Now tap a spot for ${name}. A taken spot swaps the two players; tap Unplaced to take them out.`
+        : KOC_PLAN_HINT;
+}
+
+/** One round 1 spot: a placed player or an empty "Random" spot. */
+function kocPlanSpot(playerId, area, courtId, slot, status, nickMap, label = '') {
+    const selected = playerId && kocPlanSelection === playerId ? ' is-selected' : '';
+    const text = playerId ? getGamePlayerDisplayName(playerId, status, nickMap) : (label || 'Random');
+    return `<button type="button" class="koc-player-chip koc-spot${playerId ? ' is-filled' : ''}${selected}"
+        data-area="${area}" data-court-id="${courtId}" data-slot="${slot}" ${playerId ? `data-player-id="${playerId}"` : ''}>${text}</button>`;
+}
+
+/** Round 1 only: place players in exact spots on courts and wait areas; the rest is filled at random. */
+function renderKocPlanner(status, nickMap) {
+    const koc = status.koc;
+    const courts = status.numCourts || 3;
+    const plan = koc.plan || { courts: {}, waits: {} };
+    const placed = new Set();
+    let openSpots = 0;
+    for (let c = 1; c <= courts; c++) {
+        for (const id of [...(plan.courts[c] || []), ...(plan.waits[c] || [])]) {
+            if (id) placed.add(id); else openSpots++;
+        }
+    }
+    const unplaced = sortPlayersByNickName(status.players, nickMap).map(p => p.id).filter(id => !placed.has(id));
+    if (kocPlanSelection && !status.players.some(p => p.id === kocPlanSelection)) kocPlanSelection = null;
+    const selectedName = kocPlanSelection ? getGamePlayerDisplayName(kocPlanSelection, status, nickMap) : '';
+    const canAllot = !!koc.playerCount?.ok;
+
+    const unplacedChips = unplaced.length
+        ? unplaced.map(id => `<button type="button" class="koc-player-chip koc-plan-player${kocPlanSelection === id ? ' is-selected' : ''}" data-player-id="${id}">${getGamePlayerDisplayName(id, status, nickMap)}</button>`).join('')
+        : '<span class="text-muted">Everyone is placed</span>';
+
+    let html = `
+        <div class="koc-round-bar">
+            <div>
+                <div class="koc-round-title">Round 1 <span class="koc-round-phase">Lineup</span></div>
+                <div class="koc-round-hint">${escapeHtml(kocPlanHint(selectedName))}</div>
+            </div>
+            <div class="koc-round-actions">
+                ${placed.size ? '<button type="button" class="btn btn-secondary btn-sm" id="koc-plan-clear">Clear</button>' : ''}
+                <button type="button" class="btn btn-primary btn-sm" id="koc-allot-btn" ${canAllot ? '' : 'disabled'}>${placed.size ? `Allot Round 1 · fill ${openSpots}` : 'Allot Round 1'}</button>
+            </div>
+        </div>
+        ${canAllot ? '' : `<div class="koc-msg koc-msg-warn">${escapeHtml(koc.playerCount?.error || 'Player count does not match the settings')}</div>`}
+        <div class="koc-wait-area koc-plan-pool" data-area="pool">
+            <div class="koc-wait-title">Unplaced (${unplaced.length}) · filled in at random</div>
+            <div class="koc-wait-chips">${unplacedChips}</div>
+        </div>
+    `;
+
+    for (let c = 1; c <= courts; c++) {
+        const spots = plan.courts[c] || [null, null, null, null];
+        const spot = (i) => kocPlanSpot(spots[i], 'court', c, i, status, nickMap);
+        const filled = spots.filter(Boolean).length;
+        html += `<div class="court-card koc-court is-available" data-court-id="${c}">
+            <div class="court-row">
+                <div class="court-header">${c === 1 ? '👑 ' : ''}${kocCourtLabel(c, courts)}</div>
+                <div class="court-status"><span class="court-state-pill court-state-available">${filled}/4 placed</span></div>
+            </div>
+            ${renderCourtMatchSurface([spot(0), spot(1)], [spot(2), spot(3)], { sideLabels: { sideA: 'Team 1', sideB: 'Team 2' } })}`;
+        // Seats come from the wait settings for this court (2 per court, 2 or 4 at the bottom)
+        const waits = (plan.waits[c] || []).slice(0, koc.waitSeats[c] || 0);
+        const extras = c === courts ? (koc.playerCount?.extras || 0) : 0;
+        if (waits.length) {
+            const chips = waits.map((id, i) => kocPlanSpot(id, 'wait', c, i, status, nickMap)).join('');
+            html += `
+                <div class="koc-wait-area">
+                    <div class="koc-wait-title">Wait area · ${waits.length} seat${waits.length === 1 ? '' : 's'}</div>
+                    <div class="koc-wait-chips">${chips}</div>
+                    ${extras ? `<div class="koc-wait-note">${extras} extra player${extras > 1 ? 's' : ''} will queue behind these seats at random</div>` : ''}
+                </div>`;
+        }
+        html += '</div>';
+    }
+    return html;
+}
+
 function renderKocField(status) {
     const koc = status.koc;
     if (!koc) return '';
@@ -2528,6 +2631,11 @@ function renderKocField(status) {
     const nickMap = buildNickNameMap(status.players);
     const phase = koc.phase;
     const round = koc.round || 0;
+    if (phase === 'IDLE' && round === 0 && accessMode !== 'viewer') {
+        kocSwapSelection = null;
+        return renderKocPlanner(status, nickMap);
+    }
+    kocPlanSelection = null;
     const active = (status.games || []).filter(g => !g.completed);
     const lastRound = (status.gameHistory || []).filter(g => g.roundNumber === round);
     const swappable = phase === 'ALLOTTED' && round === 1;
@@ -2738,13 +2846,21 @@ function bindKocActions(eventId, event, status) {
     });
 
     // Setup panel (before start)
+    const started = !!event.startedAt;
+    const confirmMove = () => !started || confirm('Waiting players will be moved into the new wait areas. Continue?');
+    container.querySelector('.koc-live-settings')?.addEventListener('toggle', (e) => {
+        kocLiveSettingsOpen = e.currentTarget.open;
+    });
     container.querySelectorAll('.koc-setting-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             if (btn.classList.contains('is-on')) return;
-            run(btn, '', () => patchSettings({ [btn.dataset.key]: btn.dataset.value === 'true' }));
+            if (!confirmMove()) return;
+            run(btn, '', () => patchSettings({ [btn.dataset.key]: btn.dataset.value === 'true' }),
+                started ? 'Wait settings updated, waiting players moved' : '');
         });
     });
     document.getElementById('koc-use-recommended')?.addEventListener('click', (e) => {
+        if (!confirmMove()) return;
         run(e.currentTarget, 'Applying...', () => patchSettings({ autoSettings: true }), 'Recommended settings applied');
     });
     const crownInput = document.getElementById('koc-crown-input');
@@ -2791,6 +2907,56 @@ function bindKocActions(eventId, event, status) {
         });
     });
 
+    // Round 1 lineup: tap a player, then tap a spot (a taken spot swaps), or Unplaced to take them out
+    const place = (playerId, area, courtId, slot) => post('place', {
+        playerId, area, ...(courtId ? { courtId } : {}), ...(slot !== undefined ? { slot } : {}),
+    });
+    const selectForPlan = (pid) => {
+        kocPlanSelection = kocPlanSelection === pid ? null : pid;
+        container.querySelectorAll('.koc-plan-player, .koc-spot').forEach(b => {
+            b.classList.toggle('is-selected', !!kocPlanSelection && b.dataset.playerId === kocPlanSelection);
+        });
+        container.querySelector('.koc-plan-pool')?.classList.toggle('is-droppable', !!kocPlanSelection);
+        const hintEl = container.querySelector('.koc-round-hint');
+        if (hintEl) {
+            const chip = kocPlanSelection ? container.querySelector(`[data-player-id="${kocPlanSelection}"]`) : null;
+            hintEl.textContent = kocPlanHint(chip ? chip.textContent.trim() : '');
+        }
+    };
+    container.querySelectorAll('.koc-plan-player').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            selectForPlan(btn.dataset.playerId);
+        });
+    });
+    container.querySelectorAll('.koc-spot').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const occupant = btn.dataset.playerId || null;
+            if (!kocPlanSelection || kocPlanSelection === occupant) {
+                if (occupant) selectForPlan(occupant);
+                return;
+            }
+            const pid = kocPlanSelection;
+            kocPlanSelection = null;
+            run(null, '', () => place(pid, btn.dataset.area, Number(btn.dataset.courtId), Number(btn.dataset.slot)));
+        });
+    });
+    container.querySelector('.koc-plan-pool')?.addEventListener('click', () => {
+        if (!kocPlanSelection) return;
+        const pid = kocPlanSelection;
+        if (container.querySelector(`.koc-plan-player[data-player-id="${pid}"]`)) {
+            selectForPlan(pid); // already unplaced: just deselect
+            return;
+        }
+        kocPlanSelection = null;
+        run(null, '', () => place(pid, 'pool'));
+    });
+    document.getElementById('koc-plan-clear')?.addEventListener('click', (e) => {
+        kocPlanSelection = null;
+        run(e.currentTarget, 'Clearing...', () => api(`${API_BASE}/events/${eventId}/koc/place`, { method: 'DELETE' }), 'Lineup cleared');
+    });
+
+
     // Round 1 swaps
     container.querySelectorAll('.koc-player').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -2820,7 +2986,7 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
     const nickMap = buildNickNameMap(status.players);
     const courtSideLabels = getCourtSideLabels(status);
     const kocMode = isKocEvent(status);
-    let courtsHtml = kocMode ? renderKocField(status) : '';
+    let courtsHtml = kocMode ? renderKocField(status) + renderKocLiveSettings(event, status) : '';
     (kocMode ? [] : status.courts).forEach(court => {
         const deadlockError = deadlockCourtErrors.get(court.courtId);
         const hasGame = !!court.game;

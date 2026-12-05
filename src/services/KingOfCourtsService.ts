@@ -7,10 +7,12 @@ import {
   seedFirstRound,
   splitKocTeams,
   checkPlayerCount,
+  planAreaCapacity,
   recommendKocSettings,
   seatCapacity,
   waitSeatsForCourt,
   type KocCourtResult,
+  type KocPlan,
   type KocStanding,
   type Rng,
 } from '../models/KingOfCourts';
@@ -57,7 +59,7 @@ export function allotKocRound(event: Event, rng: Rng = Math.random): KocResult {
   let lineup;
   try {
     if (state.round === 0) {
-      lineup = seedFirstRound(state.settings, courts, Array.from(event.registrations.keys()), rng);
+      lineup = seedFirstRound(state.settings, courts, Array.from(event.registrations.keys()), rng, normalizedPlan(event));
     } else {
       const results = buildRoundResults(event, state.round);
       lineup = computeNextLineup(state.settings, courts, results, state.waitAreas);
@@ -70,7 +72,11 @@ export function allotKocRound(event: Event, rng: Rng = Math.random): KocResult {
   const nextRound = state.round + 1;
   const newGames: Game[] = [];
   for (let c = 1; c <= courts; c++) {
-    const { team1, team2 } = splitKocTeams(lineup.courtPlayers[c], lastPartner, partnerCounts, rng);
+    // Round 1 keeps the spots as placed (Team 1 = spots 0-1, Team 2 = spots 2-3); later rounds split partners.
+    const spots = lineup.courtPlayers[c];
+    const { team1, team2 } = state.round === 0
+      ? { team1: spots.slice(0, 2), team2: spots.slice(2, 4) }
+      : splitKocTeams(spots, lastPartner, partnerCounts, rng);
     const game = createGame(event.id, c, team1, team2);
     game.roundNumber = nextRound;
     newGames.push(game);
@@ -256,6 +262,91 @@ function syncStatuses(event: Event): void {
   }
 }
 
+/** Round 1 plan sized to the current settings: 4 spots per court, wait spots per court. */
+function normalizedPlan(event: Event): KocPlan {
+  const state = event.getKocState();
+  const players = event.registrations.size;
+  const old = state.plan || { courts: {}, waits: {} };
+  const seen = new Set<string>();
+  const clean = (spots: Array<string | null> | undefined, size: number) =>
+    Array.from({ length: size }, (_, i) => {
+      const id = spots?.[i] ?? null;
+      if (!id || !event.registrations.has(id) || seen.has(id)) return null;
+      seen.add(id);
+      return id;
+    });
+  const plan: KocPlan = { courts: {}, waits: {} };
+  for (let c = 1; c <= event.courts; c++) plan.courts[c] = clean(old.courts?.[c], 4);
+  for (let c = 1; c <= event.courts; c++) {
+    plan.waits[c] = clean(old.waits?.[c], planAreaCapacity(state.settings, event.courts, players, 'wait', c));
+  }
+  return plan;
+}
+
+export type KocPlanArea = 'court' | 'wait' | 'pool';
+
+/**
+ * Round 1 only, before it is allotted: put a player in a spot. Court spots 0-1 are
+ * Team 1 and 2-3 are Team 2; wait spots follow the wait area order. If the spot is
+ * taken, the two players swap (a player coming from the unplaced list sends the
+ * occupant back there). 'pool' takes the player out of their spot.
+ */
+export function setKocPlacement(
+  event: Event,
+  playerId: string,
+  area: KocPlanArea,
+  courtId?: number,
+  slot?: number
+): KocResult {
+  const running = requireRunning(event);
+  if (!running.ok) return running;
+  const state = event.getKocState();
+  if (state.round > 0 || getKocPhase(event) !== 'IDLE') {
+    return fail('Players can only be placed for round 1, before it is allotted');
+  }
+  if (!event.registrations.has(playerId)) return fail('Player is not registered for this event');
+  if (!['court', 'wait', 'pool'].includes(area)) return fail('Unknown area');
+
+  const plan = normalizedPlan(event);
+  const groups = { court: plan.courts, wait: plan.waits } as const;
+
+  let from: { list: Array<string | null>; index: number } | null = null;
+  for (const group of [plan.courts, plan.waits]) {
+    for (const list of Object.values(group)) {
+      const index = list.indexOf(playerId);
+      if (index >= 0) from = { list, index };
+    }
+  }
+
+  if (area === 'pool') {
+    if (from) from.list[from.index] = null;
+  } else {
+    if (!Number.isInteger(courtId) || courtId! < 1 || courtId! > event.courts) return fail('Choose a valid court');
+    const list = groups[area][courtId!];
+    if (!list.length) return fail(`Court ${courtId} has no wait area with these settings`);
+    if (!Number.isInteger(slot) || slot! < 0 || slot! >= list.length) return fail('Choose a valid spot');
+    const occupant = list[slot!];
+    if (occupant !== playerId) {
+      if (from) from.list[from.index] = occupant;
+      list[slot!] = playerId;
+    }
+  }
+  state.plan = plan;
+  return { ok: true };
+}
+
+/** Round 1 only, before it is allotted: empty every hand-placed spot. */
+export function clearKocPlan(event: Event): KocResult {
+  const running = requireRunning(event);
+  if (!running.ok) return running;
+  const state = event.getKocState();
+  if (state.round > 0 || getKocPhase(event) !== 'IDLE') {
+    return fail('Players can only be placed for round 1, before it is allotted');
+  }
+  state.plan = { courts: {}, waits: {} };
+  return { ok: true };
+}
+
 export interface KocSummary {
   settings: ReturnType<Event['getKocState']>['settings'];
   autoSettings: boolean;
@@ -267,6 +358,8 @@ export interface KocSummary {
   recommended: ReturnType<typeof recommendKocSettings>;
   waitAreas: Record<number, string[]>;
   standings: KocStanding[];
+  /** Round 1 spots (null = filled at random). Court spots 0-1 Team 1, 2-3 Team 2. */
+  plan: KocPlan;
 }
 
 /** Everything the UI needs about the ladder. */
@@ -296,5 +389,6 @@ export function buildKocSummary(event: Event): KocSummary {
       event.courts,
       state.settings.crownStartRound
     ),
+    plan: normalizedPlan(event),
   };
 }

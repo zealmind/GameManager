@@ -8,6 +8,7 @@ import {
   createKocState,
   normalizeKocSettings,
   recommendKocSettings,
+  redistributeWaitAreas,
   type KocSettings,
   type KocState,
 } from './KingOfCourts';
@@ -97,27 +98,46 @@ export class Event {
     if (rec) state.settings = rec;
   }
 
-  /** KOC: update settings before start. Explicit wait settings switch off automatic mode. */
+  /**
+   * KOC: update settings. Explicit wait settings switch off automatic mode.
+   * After the start, wait settings can still change if the player count fits them;
+   * the waiting players then move into the new wait areas.
+   */
   updateKocSettings(input: Partial<KocSettings> & { autoSettings?: boolean }): { ok: boolean; error?: string } {
     if (!this.isKingOfCourts()) return { ok: false, error: 'Not a King of the Courts event' };
     const state = this.getKocState();
     const waitKeys: Array<keyof KocSettings> = ['courtDemotionWait', 'topWinnerWait', 'bottomLoserWait', 'demoteToBottomWait'];
     const changesWaits = waitKeys.some(k => input[k] !== undefined);
-    if (this.isStarted() && (changesWaits || input.autoSettings !== undefined)) {
-      return { ok: false, error: 'Wait settings cannot be changed after the event has started' };
+    if (this.isEnded() && (changesWaits || input.autoSettings !== undefined || input.crownStartRound !== undefined)) {
+      return { ok: false, error: 'Cannot edit event parameters after the event has ended' };
     }
     if (input.crownStartRound !== undefined) {
       if (!Number.isInteger(input.crownStartRound) || input.crownStartRound < 1) {
         return { ok: false, error: 'Crown points start round must be at least 1' };
       }
-      if (this.isEnded()) return { ok: false, error: 'Cannot edit event parameters after the event has ended' };
     }
-    const next: KocSettings = { ...state.settings };
+    let next: KocSettings = { ...state.settings };
     for (const k of waitKeys) {
       if (input[k] !== undefined) (next as any)[k] = !!input[k];
     }
     if (input.crownStartRound !== undefined) next.crownStartRound = input.crownStartRound;
-    state.settings = normalizeKocSettings(next);
+    next = normalizeKocSettings(next);
+
+    if (this.isStarted()) {
+      if (input.autoSettings === true) {
+        const rec = recommendKocSettings(this.courts, this.registrations.size, next.crownStartRound);
+        if (!rec) return { ok: false, error: 'No wait settings fit this player count' };
+        next = rec;
+      }
+      const check = checkPlayerCount(next, this.courts, this.registrations.size);
+      if (!check.ok) return { ok: false, error: check.error };
+      state.waitAreas = redistributeWaitAreas(next, this.courts, state.waitAreas || {});
+      if (state.prevWaitAreas) {
+        state.prevWaitAreas = redistributeWaitAreas(next, this.courts, state.prevWaitAreas);
+      }
+    }
+
+    state.settings = next;
     if (input.autoSettings !== undefined) {
       state.autoSettings = !!input.autoSettings;
     } else if (changesWaits) {

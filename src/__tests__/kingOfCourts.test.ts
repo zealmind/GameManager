@@ -17,6 +17,9 @@ import {
   cancelKocAllotment,
   endKocRound,
   getKocPhase,
+  buildKocSummary,
+  clearKocPlan,
+  setKocPlacement,
   setKocWinner,
   startKocRound,
   swapKocPlayers,
@@ -254,6 +257,106 @@ describe('King of the Courts service', () => {
     expect(cancelKocAllotment(event).ok).toBe(true);
     expect(JSON.stringify(event.koc!.waitAreas)).toBe(before);
     expect(event.koc!.round).toBe(1);
+  });
+
+  function placedIds(event: Event): string[] {
+    const ids: string[] = [];
+    for (const g of event.games.filter(x => !x.completed)) ids.push(...g.players.team1, ...g.players.team2);
+    for (const list of Object.values(event.koc!.waitAreas)) ids.push(...list);
+    return ids;
+  }
+
+  it('keeps hand-placed round 1 players in their exact spots and fills the rest at random', async () => {
+    const event = await makeEvent(20); // exact fit: every wait area on
+    const ids = Array.from(event.registrations.keys());
+    expect(setKocPlacement(event, ids[0], 'court', 1, 0).ok).toBe(false); // event not started
+
+    event.start();
+    expect(setKocPlacement(event, ids[0], 'court', 1, 0).ok).toBe(true); // Team 1
+    expect(setKocPlacement(event, ids[1], 'court', 1, 2).ok).toBe(true); // Team 2
+    expect(setKocPlacement(event, ids[2], 'wait', 2, 1).ok).toBe(true);
+    expect(setKocPlacement(event, ids[3], 'court', 2, 4)).toMatchObject({ ok: false }); // no such spot
+    expect(setKocPlacement(event, ids[3], 'wait', 1, 2)).toMatchObject({ ok: false }); // top wait has 2 spots
+
+    // placing on a taken spot swaps the two players
+    expect(setKocPlacement(event, ids[2], 'court', 1, 0).ok).toBe(true);
+    expect(event.koc!.plan!.courts[1][0]).toBe(ids[2]);
+    expect(event.koc!.plan!.waits[2][1]).toBe(ids[0]);
+    // an unplaced player sends the occupant back to the unplaced list
+    expect(setKocPlacement(event, ids[4], 'wait', 2, 1).ok).toBe(true);
+    expect(event.koc!.plan!.waits[2][1]).toBe(ids[4]);
+    expect(JSON.stringify(event.koc!.plan)).not.toContain(ids[0]);
+    // back to unplaced
+    expect(setKocPlacement(event, ids[4], 'pool').ok).toBe(true);
+    expect(event.koc!.plan!.waits[2][1]).toBeNull();
+    expect(setKocPlacement(event, ids[5], 'wait', 3, 3).ok).toBe(true); // bottom has 4 spots
+
+    expect(allotKocRound(event, seeded(6)).ok).toBe(true);
+    const court1 = event.games.find(g => g.courtId === 1)!;
+    expect(court1.players.team1[0]).toBe(ids[2]);
+    expect(court1.players.team2[0]).toBe(ids[1]);
+    expect(event.koc!.waitAreas[3]).toContain(ids[5]);
+    expect(new Set(placedIds(event)).size).toBe(20);
+
+    // placement is closed once round 1 is allotted
+    expect(setKocPlacement(event, ids[7], 'court', 2, 0).ok).toBe(false);
+    expect(clearKocPlan(event).ok).toBe(false);
+    // cancelling round 1 keeps the placements for another try
+    expect(cancelKocAllotment(event).ok).toBe(true);
+    expect(event.koc!.plan!.courts[1][0]).toBe(ids[2]);
+    expect(clearKocPlan(event).ok).toBe(true);
+    expect(JSON.stringify(event.koc!.plan)).not.toContain(ids[2]);
+  });
+
+  it('sizes wait areas by the settings and queues extra players at random', async () => {
+    const event = await makeEvent(22); // all waits: 2 per court, 4 at the bottom, + 2 extras
+    event.start();
+    const plan = buildKocSummary(event).plan;
+    expect([1, 2, 3].map(c => plan.waits[c].length)).toEqual([2, 2, 4]);
+
+    const ids = Array.from(event.registrations.keys());
+    expect(setKocPlacement(event, ids[0], 'wait', 3, 3).ok).toBe(true); // last bottom seat
+    expect(setKocPlacement(event, ids[1], 'wait', 3, 4)).toMatchObject({ ok: false }); // no queue spots
+    expect(allotKocRound(event, seeded(10)).ok).toBe(true);
+    const queue = event.koc!.waitAreas[3];
+    expect(queue).toHaveLength(6);
+    expect(queue[3]).toBe(ids[0]);
+    expect(new Set(placedIds(event)).size).toBe(22);
+  });
+
+  it('changes wait settings during the event and moves the waiting players', async () => {
+    const event = await makeEvent(18);
+    // the setup from the screenshot: only the bottom court has a wait area (2 seats + 4 queued)
+    event.updateKocSettings({ courtDemotionWait: false, topWinnerWait: false, bottomLoserWait: true, demoteToBottomWait: false });
+    event.start();
+    expect(allotKocRound(event, seeded(11)).ok).toBe(true);
+    startKocRound(event);
+    const waiting = [...event.koc!.waitAreas[3]];
+    expect(waiting).toHaveLength(6);
+
+    // mid-round fix: use the recommended settings (2 / 2 / 2)
+    expect(event.updateKocSettings({ autoSettings: true }).ok).toBe(true);
+    expect(event.koc!.waitAreas).toEqual({ 1: waiting.slice(0, 2), 2: waiting.slice(2, 4), 3: waiting.slice(4) });
+
+    // a setting that doesn't fit the player count is refused and nothing moves
+    expect(event.updateKocSettings({ bottomLoserWait: false }).ok).toBe(false);
+    expect(event.koc!.settings.bottomLoserWait).toBe(true);
+
+    for (const g of event.games) setKocWinner(event, g.id, 1);
+    expect(endKocRound(event).ok).toBe(true);
+    expect(allotKocRound(event, seeded(12)).ok).toBe(true);
+    const court1 = event.games.find(g => g.courtId === 1)!;
+    expect([...court1.players.team1, ...court1.players.team2]).toEqual(expect.arrayContaining(waiting.slice(0, 2)));
+    expect(new Set(placedIds(event)).size).toBe(18);
+  });
+
+  it('shows no wait area where the settings have none', async () => {
+    const event = await makeEvent(16);
+    event.updateKocSettings({ courtDemotionWait: false, topWinnerWait: true, bottomLoserWait: true, demoteToBottomWait: false });
+    event.start();
+    const plan = buildKocSummary(event).plan;
+    expect([1, 2, 3].map(c => plan.waits[c].length)).toEqual([2, 0, 2]);
+    expect(setKocPlacement(event, Array.from(event.registrations.keys())[0], 'wait', 2, 0)).toMatchObject({ ok: false });
   });
 
   it('persists and reloads ladder state, rounds and winners', async () => {

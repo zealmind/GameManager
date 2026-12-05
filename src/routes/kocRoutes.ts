@@ -11,6 +11,9 @@ import {
   startKocRound,
   swapKocPlayers,
   buildKocSummary,
+  clearKocPlan,
+  setKocPlacement,
+  type KocPlanArea,
   type KocResult,
 } from '../services/KingOfCourtsService';
 
@@ -64,6 +67,19 @@ router.post('/:eventId/koc/swap', ...guards, kocAction((event, req) => {
   }
   return swapKocPlayers(event, playerA, playerB);
 }));
+
+// POST /events/:eventId/koc/place - round 1 only: { playerId, area: 'court'|'wait'|'pool', courtId?, slot? }
+router.post('/:eventId/koc/place', ...guards, kocAction((event, req) => {
+  const { playerId, area, courtId, slot } = req.body || {};
+  if (typeof playerId !== 'string' || typeof area !== 'string') {
+    return { ok: false, error: 'playerId and area are required' };
+  }
+  const num = (v: unknown) => (v === undefined || v === null ? undefined : Number(v));
+  return setKocPlacement(event, playerId, area as KocPlanArea, num(courtId), num(slot));
+}));
+
+// DELETE /events/:eventId/koc/place - round 1 only: clear every hand-placed spot
+router.delete('/:eventId/koc/place', ...guards, kocAction(event => clearKocPlan(event)));
 
 // POST /events/:eventId/koc/start - start the round on all courts
 router.post('/:eventId/koc/start', ...guards, kocAction(event => startKocRound(event)));

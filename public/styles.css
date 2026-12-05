@@ -2875,10 +2875,72 @@ button.koc-player {
     min-height: 28px;
 }
 .court-player-name button.koc-player { background: rgba(255,255,255,0.85); }
+/* Chips on the court surface: the court text is white, so give chips their own dark text */
+.court-player-name .koc-player-chip {
+    color: #0f172a;
+    text-shadow: none;
+}
 .koc-player.is-selected {
     background: #fde68a !important;
     border-color: #d97706;
+    color: #0f172a;
     box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.35);
+}
+
+/* King of the Courts: round 1 lineup (exact spots) */
+button.koc-plan-player,
+button.koc-spot {
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+    min-height: 28px;
+}
+button.koc-spot:not(.is-filled) {
+    border-style: dashed;
+    border-color: #94a3b8;
+    color: #94a3b8;
+    background: rgba(255, 255, 255, 0.6);
+}
+.court-player-name button.koc-spot.is-filled { background: rgba(255, 255, 255, 0.9); color: #0f172a; }
+.court-player-name button.koc-spot:not(.is-filled) {
+    color: rgba(255, 255, 255, 0.9);
+    border-color: rgba(255, 255, 255, 0.7);
+    background: rgba(255, 255, 255, 0.12);
+}
+.koc-plan-player.is-selected,
+.koc-spot.is-selected {
+    background: #fde68a !important;
+    border-color: #d97706;
+    color: #0f172a !important;
+    box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.35);
+}
+.koc-plan-pool { margin: 0 0 10px; }
+.koc-live-settings {
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    background: #fff;
+    padding: 8px 10px;
+}
+.koc-live-settings > summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 14px;
+}
+.koc-live-settings-summary,
+.koc-live-settings-line {
+    display: block;
+    font-weight: 400;
+    font-size: 11px;
+    color: #64748b;
+    margin-top: 2px;
+}
+.koc-live-settings-note { font-size: 12px; color: #64748b; margin: 8px 0; }
+.koc-live-settings .card.koc-setup { margin: 0; box-shadow: none; border: 0; padding: 0; }
+.koc-wait-note { margin-top: 4px; font-size: 11px; color: #64748b; }
+.koc-plan-pool.is-droppable {
+    cursor: pointer;
+    outline: 2px dashed #d97706;
+    outline-offset: 2px;
 }
 
 .koc-team-won { font-weight: 700; color: var(--success); }
