@@ -2172,10 +2172,16 @@ a.nav-btn {
     margin-bottom: 10px;
 }
 .import-errors ul { margin: 6px 0 0 18px; max-height: 180px; overflow-y: auto; }
+.import-event {
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 8px;
+}
 .import-totals { margin-bottom: 8px; }
-.import-table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
-.import-table th { text-align: left; font-size: 11px; text-transform: uppercase; color: var(--text-secondary); padding: 4px 6px; border-bottom: 1px solid var(--border); }
-.import-table td { padding: 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.import-duplicates { margin-bottom: 8px; color: var(--text-secondary); }
+.import-duplicates summary { cursor: pointer; font-weight: 600; }
+.import-duplicates ul { margin: 6px 0 0 18px; max-height: 160px; overflow-y: auto; }
 .import-players { line-height: 1.5; }
 
 /* Dashboard */
@@ -2366,6 +2372,40 @@ a.nav-btn {
     background: var(--primary);
     color: white;
     margin-left: 4px;
+}
+
+/* Offline events: results imported from a spreadsheet */
+.offline-badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    background: #fef3c7;
+    color: #92400e;
+    border: 1px dashed #d97706;
+    margin-left: 4px;
+    vertical-align: middle;
+}
+
+.offline-event-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    background: #fffbeb;
+    border: 1px dashed #d97706;
+    color: #78350f;
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.list-item:has(.offline-badge) {
+    border-left: 3px dashed #d97706;
 }
 
 [data-readonly="true"] button:not(.leaderboard-expand-btn),

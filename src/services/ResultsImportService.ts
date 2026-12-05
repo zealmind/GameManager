@@ -9,21 +9,25 @@ import type { Database } from '../storage/Database';
  *   matchType, event, date, playerA1, playerA1DuprId, …, playerB2DuprId,
  *   teamAGame1, teamBGame1 … teamAGame5, teamBGame5, location, scoreType
  *
- * Rows with the same event name + date become one ended event (source = IMPORT).
- * Every game in a match row becomes one completed game, so it feeds the public
- * leaderboard exactly like games played in the app.
+ * All rows of one upload go into ONE event, named by the importer. If the importer
+ * already has an imported event with that name, the games are added to it.
+ * Each game keeps its own date, so year/quarter leaderboard filters stay exact.
  *
- * Re-importing is safe: event and game ids are derived from their content, so
- * games already imported are reported as duplicates and skipped.
+ * Duplicates are skipped: a game with the same day, venue, players on each side,
+ * game number and score as one already in the sheet or in ANY offline event
+ * (whatever its name) is reported and not imported again.
  */
 
 export const IMPORT_MAX_ROWS = 5000;
+export const EVENT_NAME_MAX_LENGTH = 120;
 const MAX_GAMES_PER_MATCH = 5;
 
 export type ImportRow = Record<string, unknown>;
 
 export interface ImportOptions {
-  /** Overrides the city derived from each row's location. */
+  /** Name of the event all games go into (created if it doesn't exist). */
+  eventName: string;
+  /** Overrides the city derived from the sheet's location column. */
   city?: string;
 }
 
@@ -31,8 +35,9 @@ interface SidePlayer { name: string; duprId: string }
 
 interface ParsedMatch {
   line: number;
-  eventName: string;
   date: string; // YYYY-MM-DD
+  /** Normalised location text; part of the duplicate check. */
+  venue: string;
   singles: boolean;
   sideA: SidePlayer[];
   sideB: SidePlayer[];
@@ -43,25 +48,26 @@ interface ParsedMatch {
 export interface ImportSummary {
   committed: boolean;
   errors: Array<{ line: number; message: string }>;
-  events: Array<{
+  event: {
     name: string;
-    date: string;
-    type: 'Singles' | 'Doubles';
-    city: string;
-    games: number;
-    newGames: number;
-    duplicateGames: number;
     exists: boolean;
-  }>;
+    type: 'Singles' | 'Doubles' | 'Singles & Doubles' | '';
+    city: string;
+    dateFrom: string;
+    dateTo: string;
+  };
   players: {
     matched: number;
     created: Array<{ name: string; duprId: string }>;
     withoutDupr: string[];
   };
   totals: { rows: number; games: number; newGames: number; duplicateGames: number };
+  /** Games skipped as duplicates (first 200), so the importer can see why. */
+  duplicates: Array<{ line: number; match: string; score: string; reason: string }>;
 }
 
 const sha = (s: string) => crypto.createHash('sha1').update(s).digest('hex');
+const nameKey = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
 
 function cell(row: Record<string, unknown>, key: string): string {
   const v = row[key.toLowerCase()];
@@ -104,7 +110,7 @@ function parseScore(raw: string): number | undefined {
   return Number(raw);
 }
 
-function parseRows(rows: ImportRow[], options: ImportOptions): { matches: ParsedMatch[]; errors: ImportSummary['errors'] } {
+function parseRows(rows: ImportRow[]): { matches: ParsedMatch[]; errors: ImportSummary['errors'] } {
   const matches: ParsedMatch[] = [];
   const errors: ImportSummary['errors'] = [];
 
@@ -119,10 +125,6 @@ function parseRows(rows: ImportRow[], options: ImportOptions): { matches: Parsed
     const typeRaw = cell(row, 'matchType').toUpperCase();
     const singles = typeRaw === 'S' || typeRaw === 'SINGLES';
     if (!singles && typeRaw !== 'D' && typeRaw !== 'DOUBLES') return fail('matchType must be S or D');
-
-    const eventName = cell(row, 'event');
-    if (!eventName) return fail('event name is missing');
-    if (eventName.length > 120) return fail('event name is longer than 120 characters');
 
     const date = parseImportDate(cell(row, 'date'));
     if (!date) return fail(`date "${cell(row, 'date')}" is not a valid date (use YYYY-MM-DD)`);
@@ -146,7 +148,7 @@ function parseRows(rows: ImportRow[], options: ImportOptions): { matches: Parsed
       return fail('singles match has a second player on a side');
     }
 
-    const ids = [...sideA, ...sideB].map(p => (p.duprId ? `d:${p.duprId}` : `n:${p.name.toLowerCase()}`));
+    const ids = [...sideA, ...sideB].map(playerKey);
     if (new Set(ids).size !== ids.length) return fail('the same player appears twice in this match');
 
     const games: Array<[number, number]> = [];
@@ -162,16 +164,32 @@ function parseRows(rows: ImportRow[], options: ImportOptions): { matches: Parsed
     }
     if (!games.length) return fail('no game scores');
 
-    const city = options.city || cityFromLocation(cell(row, 'location'));
-    matches.push({ line, eventName, date, singles, sideA, sideB, games, city });
+    matches.push({
+      line,
+      venue: nameKey(cell(row, 'location')),
+      date,
+      singles,
+      sideA,
+      sideB,
+      games,
+      city: cityFromLocation(cell(row, 'location')),
+    });
   });
 
   return { matches, errors };
 }
 
-const eventKey = (m: ParsedMatch) => `${m.eventName.toLowerCase()}|${m.date}|${m.singles ? 'S' : 'D'}`;
-const eventIdFor = (key: string) => `imp-${sha(key).slice(0, 24)}`;
-const playerKey = (p: SidePlayer) => (p.duprId ? `d:${p.duprId}` : `n:${p.name.toLowerCase()}`);
+function playerKey(p: SidePlayer): string {
+  return p.duprId ? `d:${p.duprId}` : `n:${p.name.toLowerCase()}`;
+}
+
+const dayStart = (date: string) => new Date(`${date}T06:00:00Z`);
+
+/** The importer's existing event with this name (case/space-insensitive), if any. */
+function findOwnEventByName(db: Database, ownerId: string, name: string): Event | undefined {
+  const key = nameKey(name);
+  return db.getEventsByOwner(ownerId).find(e => nameKey(e.name) === key);
+}
 
 export async function importResults(
   db: Database,
@@ -180,25 +198,46 @@ export async function importResults(
   options: ImportOptions,
   commit: boolean
 ): Promise<ImportSummary> {
+  const eventName = (options.eventName || '').trim().replace(/\s+/g, ' ');
   const summary: ImportSummary = {
     committed: false,
     errors: [],
-    events: [],
+    event: { name: eventName, exists: false, type: '', city: '', dateFrom: '', dateTo: '' },
     players: { matched: 0, created: [], withoutDupr: [] },
     totals: { rows: rows.length, games: 0, newGames: 0, duplicateGames: 0 },
+    duplicates: [],
   };
 
+  if (!eventName) {
+    summary.errors.push({ line: 0, message: 'Enter an event name' });
+    return summary;
+  }
+  if (eventName.length > EVENT_NAME_MAX_LENGTH) {
+    summary.errors.push({ line: 0, message: `Event name must be at most ${EVENT_NAME_MAX_LENGTH} characters` });
+    return summary;
+  }
+  let cityOverride: string | undefined;
   if (options.city !== undefined) {
     const city = normalizeCity(options.city);
     if (city === 'invalid') {
       summary.errors.push({ line: 0, message: `City must be at most ${CITY_MAX_LENGTH} characters` });
       return summary;
     }
-    options = { ...options, city };
+    cityOverride = city;
   }
 
-  const { matches, errors } = parseRows(rows, options);
-  summary.errors = errors;
+  const existing = findOwnEventByName(db, ownerId, eventName);
+  if (existing && existing.source !== 'IMPORT') {
+    summary.errors.push({
+      line: 0,
+      message: `"${existing.name}" is an event run in the app. Choose a different name so imported games stay separate.`,
+    });
+    return summary;
+  }
+  const eventId = existing?.id || `imp-${sha(`${ownerId}|${nameKey(eventName)}`).slice(0, 24)}`;
+
+  const { matches, errors } = parseRows(rows);
+  summary.errors.push(...errors);
 
   // Players: match by DUPR ID across all users, else by name among the importer's players.
   const resolved = new Map<string, Player | undefined>();
@@ -207,53 +246,75 @@ export async function importResults(
     for (const p of [...m.sideA, ...m.sideB]) {
       const key = playerKey(p);
       if (resolved.has(key)) continue;
-      const existing = p.duprId ? db.findPlayerByDuprId(p.duprId, ownerId) : db.findPlayerByName(p.name, ownerId);
-      resolved.set(key, existing);
-      if (!existing) toCreate.set(key, p);
+      const found = p.duprId ? db.findPlayerByDuprId(p.duprId, ownerId) : db.findPlayerByName(p.name, ownerId);
+      resolved.set(key, found);
+      if (!found) toCreate.set(key, p);
     }
   }
   summary.players.matched = [...resolved.values()].filter(Boolean).length;
   summary.players.created = [...toCreate.values()].map(p => ({ name: p.name, duprId: p.duprId }));
   summary.players.withoutDupr = [...new Set(matches.flatMap(m => [...m.sideA, ...m.sideB]).filter(p => !p.duprId).map(p => p.name))];
 
-  // Plan games per event; ids come from content so a re-upload finds the same ids.
+  // A game is a duplicate when the same day, venue, players on each side, game number
+  // and score were already imported — in this sheet or in ANY offline event, whatever
+  // its name. The game id is derived from exactly those facts.
   interface PlannedGame { id: string; match: ParsedMatch; scores: [number, number]; isNew: boolean }
-  const groups = new Map<string, { first: ParsedMatch; games: PlannedGame[] }>();
-  const occurrences = new Map<string, number>();
+  const importedIn = new Map<string, string>(); // game id → event name
+  for (const e of db.getAllEvents()) {
+    if (e.source !== 'IMPORT') continue;
+    for (const g of e.gameHistory) importedIn.set(g.id, e.name);
+  }
+  const seenInSheet = new Map<string, number>(); // game id → first line
+  const planned: PlannedGame[] = [];
+  const describe = (m: ParsedMatch) =>
+    `${m.sideA.map(p => p.name).join(' / ')} vs ${m.sideB.map(p => p.name).join(' / ')}`;
   for (const m of matches) {
-    const key = eventKey(m);
-    const group = groups.get(key) || { first: m, games: [] };
-    groups.set(key, group);
-    const existingEvent = db.getEvent(eventIdFor(key));
-    const existingIds = new Set((existingEvent?.gameHistory || []).map(g => g.id));
     const a = m.sideA.map(playerKey).sort().join('+');
     const b = m.sideB.map(playerKey).sort().join('+');
     m.games.forEach((scores, gi) => {
       // Order sides so the same match entered as B-vs-A is still a duplicate.
       const [left, right, ls, rs] = a <= b ? [a, b, scores[0], scores[1]] : [b, a, scores[1], scores[0]];
-      const fingerprint = `${key}|${left}|${right}|${gi + 1}|${ls}-${rs}`;
-      const n = (occurrences.get(fingerprint) || 0) + 1;
-      occurrences.set(fingerprint, n);
-      const id = `imp-g-${sha(`${fingerprint}#${n}`).slice(0, 24)}`;
-      group.games.push({ id, match: m, scores, isNew: !existingIds.has(id) });
+      const id = `imp-g-${sha(`${m.date}|${m.venue}|${left}|${right}|${gi + 1}|${ls}-${rs}`).slice(0, 24)}`;
+      let reason = '';
+      if (seenInSheet.has(id)) reason = `same as line ${seenInSheet.get(id)} of this sheet`;
+      else if (importedIn.has(id)) reason = `already imported in "${importedIn.get(id)}"`;
+      else seenInSheet.set(id, m.line);
+      if (reason && summary.duplicates.length < 200) {
+        summary.duplicates.push({
+          line: m.line,
+          match: describe(m),
+          score: `${scores[0]}-${scores[1]}${m.games.length > 1 ? ` (game ${gi + 1})` : ''}`,
+          reason,
+        });
+      }
+      planned.push({ id, match: m, scores, isNew: !reason });
     });
   }
 
-  for (const [key, group] of groups) {
-    const newGames = group.games.filter(g => g.isNew).length;
-    summary.events.push({
-      name: group.first.eventName,
-      date: group.first.date,
-      type: group.first.singles ? 'Singles' : 'Doubles',
-      city: db.getEvent(eventIdFor(key))?.city || group.first.city || '',
-      games: group.games.length,
-      newGames,
-      duplicateGames: group.games.length - newGames,
-      exists: !!db.getEvent(eventIdFor(key)),
-    });
-    summary.totals.games += group.games.length;
-    summary.totals.newGames += newGames;
-  }
+  // Only players and dates of games that will actually be added matter from here on.
+  const newGames = planned.filter(g => g.isNew);
+  const neededKeys = new Set(newGames.flatMap(g => [...g.match.sideA, ...g.match.sideB].map(playerKey)));
+  for (const key of [...toCreate.keys()]) if (!neededKeys.has(key)) toCreate.delete(key);
+  summary.players.created = [...toCreate.values()].map(p => ({ name: p.name, duprId: p.duprId }));
+
+  const dates = (newGames.length ? newGames.map(g => g.match.date) : matches.map(m => m.date)).sort();
+  // Shown range = the event's span after import (existing days + new games' days).
+  const isoDay = (d?: Date) => (d ? new Date(d).toISOString().slice(0, 10) : undefined);
+  const spanDates = [...dates, isoDay(existing?.startedAt), isoDay(existing?.endedAt)]
+    .filter((d): d is string => !!d)
+    .sort();
+  const hasSingles = matches.some(m => m.singles);
+  const hasDoubles = matches.some(m => !m.singles);
+  summary.event = {
+    name: existing?.name || eventName,
+    exists: !!existing,
+    type: hasSingles && hasDoubles ? 'Singles & Doubles' : hasSingles ? 'Singles' : hasDoubles ? 'Doubles' : '',
+    city: cityOverride || existing?.city || matches.find(m => m.city)?.city || '',
+    dateFrom: spanDates[0] || '',
+    dateTo: spanDates[spanDates.length - 1] || '',
+  };
+  summary.totals.games = planned.length;
+  summary.totals.newGames = newGames.length;
   summary.totals.duplicateGames = summary.totals.games - summary.totals.newGames;
 
   // All-or-nothing: fix the sheet and re-upload rather than half-importing.
@@ -270,62 +331,58 @@ export async function importResults(
     resolved.set(key, player);
   }
 
-  for (const [key, group] of groups) {
-    const fresh = group.games.filter(g => g.isNew);
-    if (!fresh.length) continue;
-
-    const id = eventIdFor(key);
-    let event = db.getEvent(id);
-    const isNewEvent = !event;
-    if (!event) {
-      const format: EventFormat = group.first.singles ? 'SINGLES_ROUND_ROBIN' : 'ROTATING_DOUBLES';
-      event = new Event(group.first.eventName, 1, 1, format);
-      event.id = id;
-      event.source = 'IMPORT';
-      if (group.first.city) event.city = group.first.city;
-      const day = new Date(`${group.first.date}T06:00:00Z`);
-      event.createdAt = day;
-      event.startedAt = day;
-      event.endedAt = day;
-    }
-
-    const base = new Date(`${group.first.date}T06:00:00Z`).getTime();
-    for (const planned of fresh) {
-      const team1 = planned.match.sideA.map(p => resolved.get(playerKey(p))!);
-      const team2 = planned.match.sideB.map(p => resolved.get(playerKey(p))!);
-      for (const player of [...team1, ...team2]) {
-        if (!event.players.has(player.id)) event.addPlayer(player);
-      }
-      const gameNumber = event.nextGameNumber++;
-      const at = new Date(base + gameNumber * 60000);
-      const game: Game = {
-        id: planned.id,
-        eventId: event.id,
-        gameNumber,
-        courtId: 1,
-        players: { team1: team1.map(p => p.id), team2: team2.map(p => p.id) },
-        scores: planned.scores,
-        createdAt: at,
-        completed: true,
-        started: true,
-        startedAt: at,
-        completedAt: at,
-      };
-      event.gameHistory.push(game);
-      for (const pid of [...game.players.team1, ...game.players.team2]) {
-        const reg = event.registrations.get(pid)!;
-        reg.gamesPlayedCount += 1;
-        reg.status = 'FULLFILLED';
-      }
-    }
-    const maxGames = Math.max(1, ...[...event.registrations.values()].map(r => r.gamesPlayedCount));
-    event.totalGamesToPlay = maxGames;
-    for (const reg of event.registrations.values()) reg.targetGames = maxGames;
-    event.assignNickNames();
-
-    if (isNewEvent) await db.saveNewEvent(event, ownerId);
-    else await db.persistEvent(event.id);
+  let event = existing;
+  if (!event) {
+    const format: EventFormat = hasSingles && !hasDoubles ? 'SINGLES_ROUND_ROBIN' : 'ROTATING_DOUBLES';
+    event = new Event(eventName, 1, 1, format);
+    event.id = eventId;
+    event.source = 'IMPORT';
   }
+  if (summary.event.city) event.city = summary.event.city;
+
+  // Event spans its earliest to latest game day.
+  const first = dayStart(dates[0]);
+  const last = dayStart(dates[dates.length - 1]);
+  if (!event.startedAt || first < event.startedAt) event.startedAt = first;
+  if (!event.endedAt || last > event.endedAt) event.endedAt = last;
+  if (!existing) event.createdAt = event.startedAt;
+
+  for (const p of newGames) {
+    const team1 = p.match.sideA.map(s => resolved.get(playerKey(s))!);
+    const team2 = p.match.sideB.map(s => resolved.get(playerKey(s))!);
+    for (const player of [...team1, ...team2]) {
+      if (!event.players.has(player.id)) event.addPlayer(player);
+    }
+    const gameNumber = event.nextGameNumber++;
+    // Sheet order within the day; each game keeps its own date for leaderboard filters.
+    const at = new Date(dayStart(p.match.date).getTime() + gameNumber * 60000);
+    const game: Game = {
+      id: p.id,
+      eventId: event.id,
+      gameNumber,
+      courtId: 1,
+      players: { team1: team1.map(x => x.id), team2: team2.map(x => x.id) },
+      scores: p.scores,
+      createdAt: at,
+      completed: true,
+      started: true,
+      startedAt: at,
+      completedAt: at,
+    };
+    event.gameHistory.push(game);
+    for (const pid of [...game.players.team1, ...game.players.team2]) {
+      const reg = event.registrations.get(pid)!;
+      reg.gamesPlayedCount += 1;
+      reg.status = 'FULLFILLED';
+    }
+  }
+  const maxGames = Math.max(1, ...[...event.registrations.values()].map(r => r.gamesPlayedCount));
+  event.totalGamesToPlay = maxGames;
+  for (const reg of event.registrations.values()) reg.targetGames = maxGames;
+  event.assignNickNames();
+
+  if (existing) await db.persistEvent(event.id);
+  else await db.saveNewEvent(event, ownerId);
 
   summary.committed = true;
   return summary;

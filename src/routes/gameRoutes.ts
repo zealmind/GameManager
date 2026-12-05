@@ -448,6 +448,8 @@ router.get('/:eventId/status', withEventAccess as any, loadEvent as any, async (
       startedAt: event.startedAt,
       isEnded: event.isEnded(),
       endedAt: event.endedAt,
+      city: event.city,
+      source: event.source,
       courts,
       players: Array.from(event.players.values()).map((p: any) => {
         const reg = event.registrations.get(p.id);

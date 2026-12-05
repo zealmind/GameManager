@@ -505,6 +505,32 @@ async function wireSuperUserBar(user) {
     });
 }
 
+// ---------- Offline events: results imported from a spreadsheet, not played live in the app ----------
+
+const OFFLINE_BADGE_HTML = '<span class="offline-badge" title="Offline event: results imported from a spreadsheet">Offline</span>';
+
+function isOfflineEvent(event) {
+    return event?.source === 'IMPORT';
+}
+
+function renderOfflineEventBanner(event) {
+    const start = formatOfflineDate(event.startedAt);
+    const end = formatOfflineDate(event.endedAt);
+    const when = start && end && start !== end ? `${start} – ${end}` : start;
+    return `
+        <div class="offline-event-banner">
+            <strong>Offline event</strong>
+            <span>Played outside the app${when ? ` on ${escapeHtml(when)}` : ''}${event.city ? ` in ${escapeHtml(event.city)}` : ''}. Results were imported from a score sheet; there was no live scheduling, courts or scoring in GameManager.</span>
+        </div>`;
+}
+
+function formatOfflineDate(value) {
+    if (!value) return '';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
 // ---------- Results import (super user): DUPR bulk-upload sheet → ended events ----------
 
 /** Parse CSV text into objects keyed by the header row (quotes, "" escapes, CRLF). */
@@ -574,17 +600,26 @@ function renderImportSummary(s) {
             <ul>${s.errors.slice(0, 50).map(e => `<li>${e.line ? `Line ${e.line}: ` : ''}${escapeHtml(e.message)}</li>`).join('')}</ul>
             ${s.errors.length > 50 ? `<div class="text-muted">…and ${s.errors.length - 50} more</div>` : ''}
         </div>` : '';
-    const events = s.events.map(e => `
-        <tr>
-            <td>${escapeHtml(e.name)}${e.exists ? ' <span class="shared-badge">exists</span>' : ''}<div class="text-muted" style="font-size:11px;">${escapeHtml(e.date)} · ${e.type}${e.city ? ` · ${escapeHtml(e.city)}` : ' · no city'}</div></td>
-            <td style="text-align:right;">${e.newGames}</td>
-            <td style="text-align:right;">${e.duplicateGames || ''}</td>
-        </tr>`).join('');
+    const ev = s.event;
+    const dates = ev.dateFrom && ev.dateTo && ev.dateFrom !== ev.dateTo ? `${ev.dateFrom} to ${ev.dateTo}` : (ev.dateFrom || '');
+    const eventInfo = ev.name && s.totals.games ? `
+        <div class="import-event">
+            <strong>${escapeHtml(ev.name)}</strong>
+            ${OFFLINE_BADGE_HTML}
+            <span class="shared-badge">${ev.exists ? 'adding to existing event' : 'new event'}</span>
+            <div class="text-muted" style="font-size:12px;">${[dates, ev.type, ev.city || 'no city'].filter(Boolean).map(escapeHtml).join(' · ')}</div>
+        </div>` : '';
     const created = s.players.created;
     return `
         ${errors}
-        <div class="import-totals">${s.totals.rows} rows · ${s.totals.games} games · <strong>${s.totals.newGames} new</strong>${s.totals.duplicateGames ? ` · ${s.totals.duplicateGames} already imported` : ''}</div>
-        ${events ? `<table class="import-table"><thead><tr><th>Event</th><th style="text-align:right;">New</th><th style="text-align:right;">Dup</th></tr></thead><tbody>${events}</tbody></table>` : ''}
+        ${eventInfo}
+        <div class="import-totals">${s.totals.rows} rows · ${s.totals.games} games · <strong>${s.totals.newGames} new</strong>${s.totals.duplicateGames ? ` · ${s.totals.duplicateGames} duplicate${s.totals.duplicateGames === 1 ? '' : 's'} skipped` : ''}</div>
+        ${(s.duplicates || []).length ? `
+        <details class="import-duplicates">
+            <summary>Show skipped duplicates (same day, venue, players and score)</summary>
+            <ul>${s.duplicates.map(d => `<li>Line ${d.line}: ${escapeHtml(d.match)} ${escapeHtml(d.score)} — ${escapeHtml(d.reason)}</li>`).join('')}</ul>
+            ${s.totals.duplicateGames > s.duplicates.length ? `<div class="text-muted">…and ${s.totals.duplicateGames - s.duplicates.length} more</div>` : ''}
+        </details>` : ''}
         <div class="import-players">
             ${s.players.matched} existing player${s.players.matched === 1 ? '' : 's'} matched by DUPR ID.
             ${created.length ? `<br>${created.length} new player${created.length === 1 ? '' : 's'} will be added: ${created.map(p => escapeHtml(p.name)).join(', ')}.` : ''}
@@ -601,8 +636,13 @@ function openImportResultsModal() {
                 <div class="modal-title">Import results</div>
                 <button class="modal-close">&times;</button>
             </div>
-            <p class="text-muted" style="font-size:13px; margin:0 0 12px;">Upload a DUPR bulk-upload sheet (.csv or .xlsx). Each event name + date becomes an ended event, and its games count on the public leaderboard. Re-uploading skips games already imported.</p>
+            <p class="text-muted" style="font-size:13px; margin:0 0 12px;">Upload a DUPR bulk-upload sheet (.csv or .xlsx) for games played offline. All its games go into the <strong>offline event</strong> you name below and count on the public leaderboard. Use the name of an earlier import to add games to it. Duplicates (same day, venue, players and score as a game already imported, under any event name) are skipped.</p>
             <form id="import-results-form">
+                <div class="form-group">
+                    <label>Event name</label>
+                    <input type="text" name="eventName" required maxlength="120" list="import-event-names" placeholder="e.g. Q-Series Singles Aug 2026">
+                    <datalist id="import-event-names"></datalist>
+                </div>
                 <div class="form-group">
                     <label>Results sheet</label>
                     <input type="file" name="file" accept=".csv,.xlsx,.xls" required>
@@ -624,19 +664,32 @@ function openImportResultsModal() {
     const preview = overlay.querySelector('#import-preview');
     let rows = null;
 
+    const eventNameInput = form.querySelector('input[name="eventName"]');
     const send = (commit) => api(`${API_BASE}/admin/import/results`, {
         method: 'POST',
         timeoutMs: 60000,
-        body: JSON.stringify({ rows, city: readCityField(new FormData(form)) || undefined, commit }),
+        body: JSON.stringify({
+            eventName: eventNameInput.value.trim(),
+            rows,
+            city: readCityField(new FormData(form)) || undefined,
+            commit,
+        }),
     });
 
+    // Suggest earlier imports so games can be added to the same event.
+    api(`${API_BASE}/events`).then(list => {
+        const names = [...new Set((list || []).filter(e => e.source === 'IMPORT').map(e => e.name))];
+        overlay.querySelector('#import-event-names').innerHTML = names.map(n => `<option value="${escapeHtml(n)}"></option>`).join('');
+    }).catch(() => {});
+
     form.querySelector('input[name="file"]').addEventListener('change', () => { rows = null; preview.innerHTML = ''; });
-    form.querySelector('input[name="city"]').addEventListener('input', () => { preview.innerHTML = ''; });
+    [eventNameInput, form.querySelector('input[name="city"]')].forEach(input =>
+        input.addEventListener('input', () => { preview.innerHTML = ''; }));
 
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const file = form.querySelector('input[name="file"]').files[0];
-        if (!file) return;
+        if (!file || !eventNameInput.value.trim()) return;
         const btn = form.querySelector('button[type="submit"]');
         const restore = setButtonLoading(btn, 'Checking...');
         try {
@@ -657,7 +710,7 @@ function openImportResultsModal() {
                         return;
                     }
                     close();
-                    showToast(`Imported ${done.totals.newGames} games into ${done.events.filter(x => x.newGames).length} event(s)`);
+                    showToast(`Imported ${done.totals.newGames} games into "${done.event.name}"`);
                     loadEventsList();
                 } catch (err) {
                     restoreCommit();
@@ -1528,8 +1581,10 @@ async function loadEventsList() {
             <div class="list-item event-status-${lifecycle}" data-event-id="${e.id}">
                 ${endedOverlay}
                 <div style="flex:1">
-                    <div class="list-item-title">${escapeHtml(e.name)}${e.source === 'IMPORT' ? ' <span class="shared-badge">Imported</span>' : ''}${isShared ? ' <span class="shared-badge">Shared</span>' : ''} <span class="event-status-badge event-status-badge-${lifecycle}">${statusLabel}</span></div>
-                    <div class="list-item-meta">${createdLabel ? `Created ${createdLabel} | ` : ''}${e.city ? `${escapeHtml(e.city)} | ` : ''}${getEventFormatLabel(e)}${isKocEvent(e) ? '' : ` | ${e.totalGamesToPlay} games`} | ${e.courts || 0} courts</div>
+                    <div class="list-item-title">${escapeHtml(e.name)}${isOfflineEvent(e) ? ` ${OFFLINE_BADGE_HTML}` : ''}${isShared ? ' <span class="shared-badge">Shared</span>' : ''} <span class="event-status-badge event-status-badge-${lifecycle}">${statusLabel}</span></div>
+                    <div class="list-item-meta">${isOfflineEvent(e)
+                        ? [formatOfflineDate(e.startedAt), e.city, getEventFormatLabel(e), `${(e.gameHistory || []).length} games imported from score sheet`].filter(Boolean).map(escapeHtml).join(' | ')
+                        : `${createdLabel ? `Created ${createdLabel} | ` : ''}${e.city ? `${escapeHtml(e.city)} | ` : ''}${getEventFormatLabel(e)}${isKocEvent(e) ? '' : ` | ${e.totalGamesToPlay} games`} | ${e.courts || 0} courts`}</div>
                 </div>
                 <div class="list-item-actions">${actionHtml}</div>
             </div>
@@ -2090,7 +2145,10 @@ async function loadEventDetail(eventId, fromShare = false, options = {}) {
             startedAt: status.startedAt,
             endedAt: status.endedAt,
             koc: status.koc,
+            city: status.city,
+            source: status.source,
         };
+        const offline = isOfflineEvent(event);
 
         const container = document.getElementById('event-detail');
         if (!container) return;
@@ -2106,8 +2164,14 @@ async function loadEventDetail(eventId, fromShare = false, options = {}) {
 
         const titleEl = document.getElementById('event-title');
         const statusEl = document.getElementById('event-status');
-        if (titleEl) titleEl.textContent = event.name;
-        if (statusEl) {
+        if (titleEl) {
+            titleEl.innerHTML = `${escapeHtml(event.name)}${offline ? ` ${OFFLINE_BADGE_HTML}` : ''}`;
+        }
+        if (statusEl && offline) {
+            const games = completedGames.length;
+            statusEl.textContent = [`Offline · ${getEventFormatLabel(event)}`, `${games} game${games === 1 ? '' : 's'}`, event.city]
+                .filter(Boolean).join(' · ');
+        } else if (statusEl) {
             let phaseText = 'Registration';
             if (status.isStarted && !status.isEnded) phaseText = 'In Progress';
             else if (status.isEnded) phaseText = 'Ended';
@@ -2145,7 +2209,7 @@ async function loadEventDetail(eventId, fromShare = false, options = {}) {
             };
         }
 
-        container.innerHTML = phaseHtml;
+        container.innerHTML = (offline ? renderOfflineEventBanner(event) : '') + phaseHtml;
 
         if (preservedInput) {
             const input = container.querySelector(`.score-input[data-game-id="${preservedInput.gameId}"][data-team="${preservedInput.team}"]`);
