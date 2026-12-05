@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>King of the Courts – 4 courts, 26 players</title>
+<style>
+  @page { size: A4 portrait; margin: 12mm; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #FFFFFF; color: #000000; }
+  body { font-family: "Segoe UI", Arial, Helvetica, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .page { width: 186mm; margin: 0 auto; }
+  h1 { font-size: 20pt; font-weight: 600; margin: 0 0 1mm; }
+  .lead { font-size: 10.5pt; color: #333333; margin: 0 0 3mm; }
+  svg { width: 100%; height: auto; display: block; }
+  svg .th { font-size: 14px; font-weight: 600; fill: #000000; }
+  svg .ts { font-size: 12px; fill: #333333; }
+  svg .lt { font-size: 10px; font-weight: 700; fill: #000000; text-anchor: middle; }
+  h2 { font-size: 12.5pt; font-weight: 600; margin: 4mm 0 2mm; }
+  table { width: 100%; border-collapse: collapse; font-size: 10pt; }
+  th, td { border: 0.3mm solid #000000; padding: 1.1mm 2.4mm; text-align: left; vertical-align: top; }
+  th { font-weight: 600; }
+  ul { margin: 0; padding-left: 5mm; font-size: 10pt; line-height: 1.5; }
+  @media screen { body { padding: 10mm 0; background: #EEEEEE; } .page { background: #FFFFFF; padding: 12mm; width: 210mm; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>King of the Courts</h1>
+  <p class="lead">4 courts · 26 players (A–Z) · all wait settings on · 16 play and 10 sit out each round</p>
+
+  <svg viewBox="0 0 680 572" role="img" aria-label="Four pickleball courts with movement arrows and next round partner split">
+  <defs>
+  <marker id="arrowT" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#1D9E75" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="arrowC" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#D85A30" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="arrowB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#185FA5" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <g id="legs"><line x1="-4" y1="-14" x2="-5" y2="0" stroke="#000000" stroke-width="2.5" stroke-linecap="round"/><line x1="4" y1="-14" x2="5" y2="0" stroke="#000000" stroke-width="2.5" stroke-linecap="round"/></g>
+  <g id="face"><circle cx="0" cy="-42" r="8" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><circle cx="-3" cy="-41.5" r="1.2" fill="#000000"/><circle cx="3" cy="-41.5" r="1.2" fill="#000000"/><path d="M-3 -38.5 Q0 -35.5 3 -38.5" fill="none" stroke="#000000" stroke-width="1"/></g>
+  <g id="pa"><use href="#legs"/><line x1="-7" y1="-30" x2="-14" y2="-20" stroke="#000000" stroke-width="1.5" stroke-linecap="round"/><line x1="7" y1="-30" x2="15" y2="-37" stroke="#000000" stroke-width="1.5" stroke-linecap="round"/><ellipse cx="18" cy="-43" rx="5" ry="6" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><rect x="-8" y="-34" width="16" height="21" rx="5" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><use href="#face"/><path d="M-8 -44.5 Q0 -55 8 -44.5 Z" fill="#000000"/></g>
+  <g id="pb"><use href="#legs"/><line x1="-7" y1="-30" x2="-14" y2="-20" stroke="#000000" stroke-width="1.5" stroke-linecap="round"/><line x1="7" y1="-30" x2="15" y2="-37" stroke="#000000" stroke-width="1.5" stroke-linecap="round"/><ellipse cx="18" cy="-43" rx="5" ry="6" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><rect x="-8" y="-34" width="16" height="21" rx="5" fill="#CCCCCC" stroke="#000000" stroke-width="1"/><use href="#face"/><path d="M-8 -44.5 Q0 -55 8 -44.5 Z" fill="#FFFFFF" stroke="#000000" stroke-width="1"/></g>
+  <g id="pw"><use href="#legs"/><line x1="-7" y1="-30" x2="-11" y2="-17" stroke="#000000" stroke-width="1.5" stroke-linecap="round"/><line x1="7" y1="-30" x2="11" y2="-17" stroke="#000000" stroke-width="1.5" stroke-linecap="round"/><rect x="-8" y="-34" width="16" height="21" rx="5" fill="#FFFFFF" stroke="#000000" stroke-width="1" stroke-dasharray="2 1.5"/><use href="#face"/><path d="M-8 -44.5 Q0 -55 8 -44.5 Z" fill="#FFFFFF" stroke="#000000" stroke-width="1"/></g>
+  <g id="court"><rect x="0" y="44" width="140" height="290" rx="6" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><rect x="10" y="56" width="120" height="264" fill="#FFFFFF" stroke="#000000" stroke-width="2"/><line x1="10" y1="146" x2="130" y2="146" stroke="#000000" stroke-width="1.5"/><line x1="10" y1="230" x2="130" y2="230" stroke="#000000" stroke-width="1.5"/><line x1="70" y1="56" x2="70" y2="146" stroke="#000000" stroke-width="1.5"/><line x1="70" y1="230" x2="70" y2="320" stroke="#000000" stroke-width="1.5"/><text x="36" y="170" text-anchor="middle" font-size="10" fill="#666666">kitchen</text><line x1="4" y1="188" x2="136" y2="188" stroke="#000000" stroke-width="3"/><circle cx="4" cy="188" r="3.5" fill="#000000"/><circle cx="136" cy="188" r="3.5" fill="#000000"/><path d="M116 243 Q122 200 84 172" fill="none" stroke="#000000" stroke-width="1" stroke-dasharray="3 3"/><circle cx="80" cy="170" r="4.5" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><use href="#pa" x="42" y="132"/><use href="#pa" x="98" y="128"/><use href="#pb" x="42" y="296"/><use href="#pb" x="98" y="292"/><text x="40" y="70" text-anchor="middle" font-size="12" font-weight="600" fill="#000000">Winners</text><text x="40" y="314" text-anchor="middle" font-size="12" font-weight="600" fill="#000000">Losers</text></g>
+  <g id="bench"><rect x="8" y="440" width="124" height="7" rx="2" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><line x1="16" y1="447" x2="16" y2="457" stroke="#000000" stroke-width="2"/><line x1="124" y1="447" x2="124" y2="457" stroke="#000000" stroke-width="2"/></g>
+  </defs>
+
+  <text class="th" x="100" y="22" text-anchor="middle">Court 1 (top)</text>
+  <text class="th" x="260" y="22" text-anchor="middle">Court 2</text>
+  <text class="th" x="420" y="22" text-anchor="middle">Court 3</text>
+  <text class="th" x="580" y="22" text-anchor="middle">Court 4 (bottom)</text>
+  <use href="#court" x="30" y="36"/><use href="#court" x="190" y="36"/><use href="#court" x="350" y="36"/><use href="#court" x="510" y="36"/>
+  <use href="#pw" x="75" y="452"/><use href="#pw" x="125" y="452"/>
+  <use href="#pw" x="235" y="452"/><use href="#pw" x="285" y="452"/>
+  <use href="#pw" x="395" y="452"/><use href="#pw" x="445" y="452"/>
+  <use href="#pw" x="535" y="452"/><use href="#pw" x="565" y="452"/><use href="#pw" x="595" y="452"/><use href="#pw" x="625" y="452"/>
+  <use href="#bench" x="30" y="0"/><use href="#bench" x="190" y="0"/><use href="#bench" x="350" y="0"/><use href="#bench" x="510" y="0"/>
+
+  <text class="lt" x="72" y="148">A</text><text class="lt" x="128" y="144">B</text><text class="lt" x="72" y="312">C</text><text class="lt" x="128" y="308">D</text>
+  <text class="lt" x="232" y="148">E</text><text class="lt" x="288" y="144">F</text><text class="lt" x="232" y="312">G</text><text class="lt" x="288" y="308">H</text>
+  <text class="lt" x="392" y="148">I</text><text class="lt" x="448" y="144">J</text><text class="lt" x="392" y="312">K</text><text class="lt" x="448" y="308">L</text>
+  <text class="lt" x="552" y="148">M</text><text class="lt" x="608" y="144">N</text><text class="lt" x="552" y="312">O</text><text class="lt" x="608" y="308">P</text>
+  <text class="lt" x="75" y="432">Q</text><text class="lt" x="125" y="432">R</text>
+  <text class="lt" x="235" y="432">S</text><text class="lt" x="285" y="432">T</text>
+  <text class="lt" x="395" y="432">U</text><text class="lt" x="445" y="432">V</text>
+  <text class="lt" x="535" y="432">W</text><text class="lt" x="565" y="432">X</text><text class="lt" x="595" y="432">Y</text><text class="lt" x="625" y="432">Z</text>
+
+  <g fill="none" stroke="#1D9E75" stroke-width="2.5" marker-end="url(#arrowT)">
+    <path d="M245 78 C245 42, 145 42, 145 74"/>
+    <path d="M405 78 C405 42, 305 42, 305 74"/>
+    <path d="M565 78 C565 42, 465 42, 465 74"/>
+    <path d="M55 78 C30 60, 14 80, 14 112 L14 420 Q14 432 30 432"/>
+  </g>
+  <g fill="none" stroke="#D85A30" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#arrowC)">
+    <path d="M150 372 Q178 382 190 428"/>
+    <path d="M310 372 Q338 382 350 428"/>
+    <path d="M470 372 Q498 382 510 428"/>
+    <path d="M630 372 Q656 390 652 430"/>
+  </g>
+  <g stroke="#185FA5" stroke-width="2.5" stroke-dasharray="1.5 3.5" stroke-linecap="round" marker-end="url(#arrowB)">
+    <line x1="100" y1="398" x2="100" y2="376"/>
+    <line x1="260" y1="398" x2="260" y2="376"/>
+    <line x1="420" y1="398" x2="420" y2="376"/>
+    <line x1="580" y1="398" x2="580" y2="376"/>
+  </g>
+  <text class="th" x="100" y="476" text-anchor="middle">Wait 1</text><text class="ts" x="100" y="493" text-anchor="middle">C1 winners rest</text>
+  <text class="th" x="260" y="476" text-anchor="middle">Wait 2</text><text class="ts" x="260" y="493" text-anchor="middle">C1 losers</text>
+  <text class="th" x="420" y="476" text-anchor="middle">Wait 3</text><text class="ts" x="420" y="493" text-anchor="middle">C2 losers</text>
+  <text class="th" x="580" y="476" text-anchor="middle">Queue</text><text class="ts" x="580" y="493" text-anchor="middle">C3 + C4 losers</text>
+  <line x1="40" y1="522" x2="72" y2="522" stroke="#1D9E75" stroke-width="2.5" marker-end="url(#arrowT)"/><text class="ts" x="80" y="526">Winners move up</text>
+  <line x1="220" y1="522" x2="252" y2="522" stroke="#D85A30" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#arrowC)"/><text class="ts" x="260" y="526">Losers sit, then drop</text>
+  <line x1="420" y1="522" x2="452" y2="522" stroke="#185FA5" stroke-width="2.5" stroke-dasharray="1.5 3.5" stroke-linecap="round" marker-end="url(#arrowB)"/><text class="ts" x="460" y="526">Bench plays its court</text>
+
+  <g font-size="12" font-weight="700">
+    <text x="195" y="44" text-anchor="middle" fill="#1D9E75">E F</text>
+    <text x="355" y="44" text-anchor="middle" fill="#1D9E75">I J</text>
+    <text x="515" y="44" text-anchor="middle" fill="#1D9E75">M N</text>
+    <text x="8" y="452" fill="#1D9E75">A B</text>
+    <text x="170" y="410" text-anchor="end" fill="#D85A30">C D</text>
+    <text x="330" y="410" text-anchor="end" fill="#D85A30">G H</text>
+    <text x="490" y="410" text-anchor="end" fill="#D85A30">K L</text>
+    <text x="648" y="450" fill="#D85A30">O P</text>
+  </g>
+
+  <g font-size="11" font-weight="700" text-anchor="middle">
+    <rect x="100" y="95" width="58" height="17" rx="8.5" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><text x="129" y="107.5"><tspan fill="#1D9E75">E</tspan> + <tspan fill="#185FA5">Q</tspan></text>
+    <rect x="100" y="333" width="58" height="17" rx="8.5" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><text x="129" y="345.5"><tspan fill="#1D9E75">F</tspan> + <tspan fill="#185FA5">R</tspan></text>
+    <rect x="260" y="95" width="58" height="17" rx="8.5" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><text x="289" y="107.5"><tspan fill="#1D9E75">I</tspan> + <tspan fill="#185FA5">S</tspan></text>
+    <rect x="260" y="333" width="58" height="17" rx="8.5" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><text x="289" y="345.5"><tspan fill="#1D9E75">J</tspan> + <tspan fill="#185FA5">T</tspan></text>
+    <rect x="420" y="95" width="58" height="17" rx="8.5" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><text x="449" y="107.5"><tspan fill="#1D9E75">M</tspan> + <tspan fill="#185FA5">U</tspan></text>
+    <rect x="420" y="333" width="58" height="17" rx="8.5" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><text x="449" y="345.5"><tspan fill="#1D9E75">N</tspan> + <tspan fill="#185FA5">V</tspan></text>
+    <rect x="580" y="95" width="58" height="17" rx="8.5" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><text x="609" y="107.5"><tspan fill="#185FA5">W</tspan> + <tspan fill="#185FA5">Y</tspan></text>
+    <rect x="580" y="333" width="58" height="17" rx="8.5" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><text x="609" y="345.5"><tspan fill="#185FA5">X</tspan> + <tspan fill="#185FA5">Z</tspan></text>
+  </g>
+
+  <rect x="40" y="541" width="58" height="17" rx="8.5" fill="#FFFFFF" stroke="#000000" stroke-width="1"/><text x="69" y="553.5" font-size="11" font-weight="700" text-anchor="middle"><tspan fill="#1D9E75">E</tspan> + <tspan fill="#185FA5">Q</tspan></text>
+  <text class="ts" x="108" y="554">Next round's team on that side of the net: each pair moving in is split across both teams</text>
+  </svg>
+
+  <h2>At the end of each round</h2>
+  <table>
+    <tr><th>Court</th><th>Winners go to</th><th>Losers go to</th></tr>
+    <tr><td>Court 1 (top)</td><td>Wait 1 to rest, and earn a crown point</td><td>Wait 2</td></tr>
+    <tr><td>Court 2</td><td>Court 1</td><td>Wait 3</td></tr>
+    <tr><td>Court 3</td><td>Court 2</td><td>Back of the queue</td></tr>
+    <tr><td>Court 4 (bottom)</td><td>Court 3</td><td>Back of the queue</td></tr>
+  </table>
+
+  <h2>Partners and ranking</h2>
+  <ul>
+    <li><b>Partners:</b> last round's partners always play against each other next round. E and F win court 2 together and move up, but on court 1 E partners Q and F partners R (see the tags on each side of the net). After that, the pairs who have partnered least go together.</li>
+    <li><b>Queue:</b> first in, first out. W, X, Y, Z play court 4 next, and K, L, O, P join the back.</li>
+    <li><b>Ranking:</b> crown points, then wins on court 1, court 2, … court 4, then total wins.</li>
+  </ul>
+</div>
+</body>
+</html>
