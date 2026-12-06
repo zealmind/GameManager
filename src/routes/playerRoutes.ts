@@ -3,6 +3,7 @@ import { Database } from '../storage/Database';
 import { Event } from '../models/Event';
 import { authenticate, AuthenticatedRequest, ShareAccess } from '../middleware/auth';
 import { withEventAccess, loadEvent } from '../middleware/eventAccess';
+import { withEventStatus } from '../services/eventStatus';
 
 const router = Router();
 const db = Database.getInstance();
@@ -210,7 +211,7 @@ router.patch('/:eventId/players/:playerId', withEventAccess as any, loadEvent as
     } else {
       await db.persistRegistrations(event.id, affectedIds);
     }
-    res.json(event.getRegistration(playerId) || updated);
+    res.json(withEventStatus(req, event.getRegistration(playerId) || updated));
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
   }

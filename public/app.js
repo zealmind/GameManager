@@ -2123,176 +2123,20 @@ async function loadEventDetail(eventId, fromShare = false, options = {}) {
     const silent = !!options.silent;
     if (eventDetailLoadInFlight) return;
     eventDetailLoadInFlight = true;
+    const mutationEpochAtStart = mutationEpoch;
     try {
         // Single request: /status now includes all metadata (gameHistory, registrations, etc.)
         const status = await api(`${API_BASE}/events/${eventId}/status`, { timeoutMs: 12000 });
 
-        // Build a lightweight 'event' object from the combined status response so the
-        // rest of the rendering code continues to work without changes.
-        const event = {
-            id: status.id,
-            name: status.name,
-            format: status.format || 'ROTATING_DOUBLES',
-            ownerId: status.ownerId,
-            courts: status.numCourts,
-            totalGamesToPlay: status.totalGamesToPlay,
-            sharedAccess: status.sharedAccess || [],
-            registrations: status.registrations || [],
-            games: status.games || [],
-            gameHistory: status.gameHistory || [],
-            players: status.players || [],
-            teams: status.teams || [],
-            startedAt: status.startedAt,
-            endedAt: status.endedAt,
-            koc: status.koc,
-            city: status.city,
-            source: status.source,
-        };
-        const offline = isOfflineEvent(event);
-
-        const container = document.getElementById('event-detail');
-        if (!container) return;
-
-        if (accessMode === 'viewer') {
-            container.setAttribute('data-readonly', 'true');
-        } else {
-            container.removeAttribute('data-readonly');
-        }
-
-        const activeGames = (event.games || []).filter(g => !g.completed);
-        const completedGames = event.gameHistory || [];
-
-        const titleEl = document.getElementById('event-title');
-        const statusEl = document.getElementById('event-status');
-        if (titleEl) {
-            titleEl.innerHTML = `${escapeHtml(event.name)}${offline ? ` ${OFFLINE_BADGE_HTML}` : ''}`;
-        }
-        if (statusEl && offline) {
-            const games = completedGames.length;
-            statusEl.textContent = [`Offline · ${getEventFormatLabel(event)}`, `${games} game${games === 1 ? '' : 's'}`, event.city]
-                .filter(Boolean).join(' · ');
-        } else if (statusEl) {
-            let phaseText = 'Registration';
-            if (status.isStarted && !status.isEnded) phaseText = 'In Progress';
-            else if (status.isEnded) phaseText = 'Ended';
-            const gamesLabel = isKocEvent(event)
-                ? `Round ${status.koc?.round || 0} · crown from round ${status.koc?.settings?.crownStartRound || 1}`
-                : isFixedPartnerEvent(event)
-                    ? `${event.totalGamesToPlay} games/team`
-                    : `${event.totalGamesToPlay} games/player`;
-            statusEl.textContent = `${phaseText} · ${getEventFormatLabel(event)} · ${gamesLabel} · ${event.courts || 0} courts`;
-        }
-
-        let phaseHtml = '';
-        if (!status.isStarted) {
-            phaseHtml = isKocEvent(event)
-                ? renderKocRegistrationPhase(event, status)
-                : renderRegistrationPhase(event, status);
-        } else {
-            phaseHtml = renderGamePhase(event, status, activeGames, completedGames, fromShare);
-        }
-
-        // Poll may have started before the user opened the Game Stats filter or a score field.
-        if (silent && shouldSkipEventDetailRefresh()) {
+        // Optimistic actions are still syncing, or one settled after this fetch began:
+        // this snapshot may predate them. The model already holds a newer state and
+        // re-renders (or refetches) itself when the queue drains.
+        if (hasPendingMutations(eventId) || mutationEpochAtStart !== mutationEpoch) {
             return;
         }
 
-        const activeEl = document.activeElement;
-        let preservedInput = null;
-        if (activeEl && activeEl.closest('#event-detail') && activeEl.classList.contains('score-input')) {
-            preservedInput = {
-                gameId: activeEl.getAttribute('data-game-id'),
-                team: activeEl.getAttribute('data-team'),
-                value: activeEl.value,
-                selectionStart: activeEl.selectionStart,
-                selectionEnd: activeEl.selectionEnd,
-            };
-        }
-
-        container.innerHTML = (offline ? renderOfflineEventBanner(event) : '') + phaseHtml;
-
-        if (preservedInput) {
-            const input = container.querySelector(`.score-input[data-game-id="${preservedInput.gameId}"][data-team="${preservedInput.team}"]`);
-            if (input) {
-                input.value = preservedInput.value;
-                try { input.focus(); } catch {}
-                try {
-                    if (typeof preservedInput.selectionStart === 'number') {
-                        input.setSelectionRange(preservedInput.selectionStart, preservedInput.selectionEnd);
-                    }
-                } catch {}
-            }
-        }
-
-        if (status.isStarted && !status.isEnded && accessMode !== 'moderator') {
-            const endBtn = document.createElement('div');
-            endBtn.style.cssText = 'text-align:center; margin-top:20px; padding-bottom:20px;';
-            endBtn.innerHTML = '<button class="btn btn-danger" id="end-event-btn">End Event</button>';
-            container.appendChild(endBtn);
-        }
-
-        bindEventDetailActions(eventId, event, status);
-        if (isKocEvent(event)) bindKocActions(eventId, event, status);
-        bindCollapsibleSections(eventId, status);
-        bindPlayedWithExpand(event);
-        bindEventDetailTabs(event, status, fromShare);
-
-        const actionsEl = document.getElementById('event-actions');
-        if (actionsEl) {
-            const settingsBtn = canEditEventSettings(event, status) ? `
-                <button type="button" class="action-icon-btn" id="edit-event-settings-action" title="Edit event" aria-label="Edit event">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="12" cy="12" r="3"/>
-                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09A1.65 1.65 0 0 0 15 4.6a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-                    </svg>
-                </button>` : '';
-            const ownerBtns = event.ownerId === (currentUser?.id || '') ? `
-                <button type="button" class="action-icon-btn" id="share-view-btn" title="Share" aria-label="Share">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
-                        <path d="M8.59 13.51l6.83 3.98M15.41 6.51l-6.82 3.98"/>
-                    </svg>
-                </button>
-                <button type="button" class="action-icon-btn" id="share-moderate-btn" title="Organize" aria-label="Organize">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="9" cy="7" r="3.5"/>
-                        <path d="M2.5 20v-1.2A4.8 4.8 0 0 1 7.3 14h3.4"/>
-                        <rect x="13" y="8" width="8.5" height="11" rx="1.5"/>
-                        <path d="M15.5 8V6.8a1.2 1.2 0 0 1 1.2-1.2h1.6a1.2 1.2 0 0 1 1.2 1.2V8"/>
-                        <path d="M15.2 13h4.1"/>
-                        <path d="M15.2 16.2h4.1"/>
-                    </svg>
-                </button>
-                <button type="button" class="action-icon-btn" id="download-excel-btn" title="Download Excel" aria-label="Download Excel">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                        <polyline points="7 10 12 15 17 10"/>
-                        <line x1="12" y1="15" x2="12" y2="3"/>
-                    </svg>
-                </button>` : '';
-            const canManageSignup = accessMode === 'moderator' || event.ownerId === (currentUser?.id || '');
-            const signupBtn = canManageSignup ? `
-                <button type="button" class="action-icon-btn" id="signup-sheet-btn" title="Signup sheet" aria-label="Signup sheet">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <rect x="5" y="4" width="14" height="17" rx="2"/>
-                        <path d="M9 4V3h6v1"/>
-                        <path d="M9 10l1.5 1.5L13 9"/>
-                        <path d="M9 16h6"/>
-                    </svg>
-                </button>` : '';
-            actionsEl.innerHTML = `${signupBtn}${settingsBtn}${ownerBtns}`;
-            document.getElementById('signup-sheet-btn')?.addEventListener('click', () => {
-                openSignupSheetModal(event, { onPlayersAdded: () => loadEventDetail(eventId) });
-            });
-            document.getElementById('edit-event-settings-action')?.addEventListener('click', () => {
-                openEditEventSettingsModal(event, { onSaved: () => loadEventDetail(eventId) });
-            });
-            document.getElementById('share-view-btn')?.addEventListener('click', () => openShareModal(eventId, 'viewer'));
-            document.getElementById('share-moderate-btn')?.addEventListener('click', () => openShareModal(eventId, 'moderator'));
-            document.getElementById('download-excel-btn')?.addEventListener('click', () => {
-                downloadEventExcel(event, status, completedGames);
-            });
-        }
+        mutationBase = { eventId, status, fromShare };
+        renderEventDetail(eventId, status, fromShare, silent);
     } catch (err) {
         // Background polls must not wipe the already-rendered event on transient timeouts.
         if (silent) {
@@ -2302,6 +2146,176 @@ async function loadEventDetail(eventId, fromShare = false, options = {}) {
         app.innerHTML = `<div class="empty-state"><p class="text-danger">Failed to load event</p><p class="text-muted">${escapeHtml(err.message)}</p></div>`;
     } finally {
         eventDetailLoadInFlight = false;
+    }
+}
+
+/** Render the event detail page from a /status payload (server-confirmed or optimistic). */
+function renderEventDetail(eventId, status, fromShare = false, silent = false) {
+    // Build a lightweight 'event' object from the combined status response so the
+    // rest of the rendering code continues to work without changes.
+    const event = {
+        id: status.id,
+        name: status.name,
+        format: status.format || 'ROTATING_DOUBLES',
+        ownerId: status.ownerId,
+        courts: status.numCourts,
+        totalGamesToPlay: status.totalGamesToPlay,
+        sharedAccess: status.sharedAccess || [],
+        registrations: status.registrations || [],
+        games: status.games || [],
+        gameHistory: status.gameHistory || [],
+        players: status.players || [],
+        teams: status.teams || [],
+        startedAt: status.startedAt,
+        endedAt: status.endedAt,
+        koc: status.koc,
+        city: status.city,
+        source: status.source,
+    };
+    const offline = isOfflineEvent(event);
+
+    const container = document.getElementById('event-detail');
+    if (!container) return;
+
+    if (accessMode === 'viewer') {
+        container.setAttribute('data-readonly', 'true');
+    } else {
+        container.removeAttribute('data-readonly');
+    }
+
+    const activeGames = (event.games || []).filter(g => !g.completed);
+    const completedGames = event.gameHistory || [];
+
+    const titleEl = document.getElementById('event-title');
+    const statusEl = document.getElementById('event-status');
+    if (titleEl) {
+        titleEl.innerHTML = `${escapeHtml(event.name)}${offline ? ` ${OFFLINE_BADGE_HTML}` : ''}`;
+    }
+    if (statusEl && offline) {
+        const games = completedGames.length;
+        statusEl.textContent = [`Offline · ${getEventFormatLabel(event)}`, `${games} game${games === 1 ? '' : 's'}`, event.city]
+            .filter(Boolean).join(' · ');
+    } else if (statusEl) {
+        let phaseText = 'Registration';
+        if (status.isStarted && !status.isEnded) phaseText = 'In Progress';
+        else if (status.isEnded) phaseText = 'Ended';
+        const gamesLabel = isKocEvent(event)
+            ? `Round ${status.koc?.round || 0} · crown from round ${status.koc?.settings?.crownStartRound || 1}`
+            : isFixedPartnerEvent(event)
+                ? `${event.totalGamesToPlay} games/team`
+                : `${event.totalGamesToPlay} games/player`;
+        statusEl.textContent = `${phaseText} · ${getEventFormatLabel(event)} · ${gamesLabel} · ${event.courts || 0} courts`;
+    }
+
+    let phaseHtml = '';
+    if (!status.isStarted) {
+        phaseHtml = isKocEvent(event)
+            ? renderKocRegistrationPhase(event, status)
+            : renderRegistrationPhase(event, status);
+    } else {
+        phaseHtml = renderGamePhase(event, status, activeGames, completedGames, fromShare);
+    }
+
+    // Poll may have started before the user opened the Game Stats filter or a score field.
+    if (silent && shouldSkipEventDetailRefresh()) {
+        return;
+    }
+
+    const activeEl = document.activeElement;
+    let preservedInput = null;
+    if (activeEl && activeEl.closest('#event-detail') && activeEl.classList.contains('score-input')) {
+        preservedInput = {
+            gameId: activeEl.getAttribute('data-game-id'),
+            team: activeEl.getAttribute('data-team'),
+            value: activeEl.value,
+            selectionStart: activeEl.selectionStart,
+            selectionEnd: activeEl.selectionEnd,
+        };
+    }
+
+    container.innerHTML = (offline ? renderOfflineEventBanner(event) : '') + phaseHtml;
+
+    if (preservedInput) {
+        const input = container.querySelector(`.score-input[data-game-id="${preservedInput.gameId}"][data-team="${preservedInput.team}"]`);
+        if (input) {
+            input.value = preservedInput.value;
+            try { input.focus(); } catch {}
+            try {
+                if (typeof preservedInput.selectionStart === 'number') {
+                    input.setSelectionRange(preservedInput.selectionStart, preservedInput.selectionEnd);
+                }
+            } catch {}
+        }
+    }
+
+    if (status.isStarted && !status.isEnded && accessMode !== 'moderator') {
+        const endBtn = document.createElement('div');
+        endBtn.style.cssText = 'text-align:center; margin-top:20px; padding-bottom:20px;';
+        endBtn.innerHTML = '<button class="btn btn-danger" id="end-event-btn">End Event</button>';
+        container.appendChild(endBtn);
+    }
+
+    bindEventDetailActions(eventId, event, status);
+    if (isKocEvent(event)) bindKocActions(eventId, event, status);
+    bindCollapsibleSections(eventId, status);
+    bindPlayedWithExpand(event);
+    bindEventDetailTabs(event, status, fromShare);
+
+    const actionsEl = document.getElementById('event-actions');
+    if (actionsEl) {
+        const settingsBtn = canEditEventSettings(event, status) ? `
+            <button type="button" class="action-icon-btn" id="edit-event-settings-action" title="Edit event" aria-label="Edit event">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3"/>
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09A1.65 1.65 0 0 0 15 4.6a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                </svg>
+            </button>` : '';
+        const ownerBtns = event.ownerId === (currentUser?.id || '') ? `
+            <button type="button" class="action-icon-btn" id="share-view-btn" title="Share" aria-label="Share">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
+                    <path d="M8.59 13.51l6.83 3.98M15.41 6.51l-6.82 3.98"/>
+                </svg>
+            </button>
+            <button type="button" class="action-icon-btn" id="share-moderate-btn" title="Organize" aria-label="Organize">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="9" cy="7" r="3.5"/>
+                    <path d="M2.5 20v-1.2A4.8 4.8 0 0 1 7.3 14h3.4"/>
+                    <rect x="13" y="8" width="8.5" height="11" rx="1.5"/>
+                    <path d="M15.5 8V6.8a1.2 1.2 0 0 1 1.2-1.2h1.6a1.2 1.2 0 0 1 1.2 1.2V8"/>
+                    <path d="M15.2 13h4.1"/>
+                    <path d="M15.2 16.2h4.1"/>
+                </svg>
+            </button>
+            <button type="button" class="action-icon-btn" id="download-excel-btn" title="Download Excel" aria-label="Download Excel">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="7 10 12 15 17 10"/>
+                    <line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+            </button>` : '';
+        const canManageSignup = accessMode === 'moderator' || event.ownerId === (currentUser?.id || '');
+        const signupBtn = canManageSignup ? `
+            <button type="button" class="action-icon-btn" id="signup-sheet-btn" title="Signup sheet" aria-label="Signup sheet">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="5" y="4" width="14" height="17" rx="2"/>
+                    <path d="M9 4V3h6v1"/>
+                    <path d="M9 10l1.5 1.5L13 9"/>
+                    <path d="M9 16h6"/>
+                </svg>
+            </button>` : '';
+        actionsEl.innerHTML = `${signupBtn}${settingsBtn}${ownerBtns}`;
+        document.getElementById('signup-sheet-btn')?.addEventListener('click', () => {
+            openSignupSheetModal(event, { onPlayersAdded: () => loadEventDetail(eventId) });
+        });
+        document.getElementById('edit-event-settings-action')?.addEventListener('click', () => {
+            openEditEventSettingsModal(event, { onSaved: () => loadEventDetail(eventId) });
+        });
+        document.getElementById('share-view-btn')?.addEventListener('click', () => openShareModal(eventId, 'viewer'));
+        document.getElementById('share-moderate-btn')?.addEventListener('click', () => openShareModal(eventId, 'moderator'));
+        document.getElementById('download-excel-btn')?.addEventListener('click', () => {
+            downloadEventExcel(event, status, completedGames);
+        });
     }
 }
 
@@ -3002,16 +3016,17 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
             allotmentCourtWarnings.delete(court.courtId);
         }
         const stateClass = isPlaying ? 'is-playing' : isAllotted ? 'is-allotted' : 'is-available';
+        const allotPending = !hasGame && !!court.pendingAllot;
 
-        courtsHtml += `<div class="court-card ${stateClass}" data-court-id="${court.courtId}">
+        courtsHtml += `<div class="court-card ${stateClass}${allotPending ? ' action-pending' : ''}" data-court-id="${court.courtId}">
             <div class="court-row">
                 <div class="court-header">Court ${court.courtId}</div>
                 ${isPlaying ? `<div class="court-game-number">Game #${court.game.gameNumber}</div>` : ''}
                 <div class="court-status">
                     ${isPlaying ? '<span class="court-state-pill court-state-playing">In Progress</span>' : ''}
                     ${isAllotted ? '<span class="court-state-pill court-state-allotted">Allotted</span>' : ''}
-                    ${!hasGame ? '<span class="court-state-pill court-state-available">Available</span>' : ''}
-                    ${!hasGame && !deadlockError ? `
+                    ${!hasGame ? `<span class="court-state-pill court-state-available">${allotPending ? '<span class="btn-spinner btn-spinner--dark"></span> Allotting…' : 'Available'}</span>` : ''}
+                    ${!hasGame && !deadlockError && !allotPending ? `
                         <button class="btn btn-primary btn-sm manual-allot-btn" data-court-id="${court.courtId}">Manual Allot</button>
                         <button class="btn btn-primary btn-sm allot-btn" data-court-id="${court.courtId}">Auto Allot</button>
                     ` : ''}
@@ -3096,7 +3111,7 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
                     <div class="card-subtitle" style="font-weight:600; margin-bottom:4px; cursor:pointer;" onclick="togglePlayerGroup(this)">${title} (${teamList.length}) &#9662;</div>
                     <div class="player-group-content">
                         ${sorted.map(team => `
-                            <div class="player-row">
+                            <div class="player-row${team.pending ? ' status-pending' : ''}">
                                 <div class="player-info">
                                     <div class="player-name">${getTeamListDisplayName(team, status, nickNameMap, true)}<span class="games-played-badge">${team.gamesPlayed || 0}</span></div>
                                 </div>
@@ -3130,7 +3145,7 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
                     <div class="card-subtitle" style="font-weight:600; margin-bottom:4px; cursor:pointer;" onclick="togglePlayerGroup(this)">${title} (${players.length}) &#9662;</div>
                     <div class="player-group-content">
                         ${sorted.map(p => `
-                            <div class="player-row">
+                            <div class="player-row${p.pending ? ' status-pending' : ''}">
                                 <div class="player-info">
                                     <div class="player-name">${getPlayerListDisplayName(p, nickNameMap, true)}<span class="games-played-badge">${p.gamesPlayed || 0}</span></div>
                                 </div>
@@ -3542,6 +3557,187 @@ function getPlayerActionButtons(player) {
         return `<button class="btn btn-success btn-sm status-action-btn" data-player-id="${player.id}" data-status="WAITING">I'm Ready</button>`;
     }
     return '';
+}
+
+// ── Optimistic event mutations (player status + court actions) ─────────────
+// The page renders `mutationBase.status` (last server-confirmed /status payload)
+// with every still-pending action's `apply` replayed on top, so clicks show up
+// instantly. Requests run one at a time in click order; each response carries a
+// fresh snapshot (?includeStatus=1) that becomes the new base, so no follow-up
+// GET is needed. A failed action simply drops out of the replay (reverting it on
+// screen); if no snapshot came back, one GET runs once the queue drains.
+let mutationBase = { eventId: null, status: null, fromShare: false };
+let pendingMutations = [];
+let mutationQueue = Promise.resolve();
+/** Bumped whenever a mutation settles; lets loadEventDetail discard fetches that raced one. */
+let mutationEpoch = 0;
+const mutationRefetchNeeded = new Set();
+
+function hasPendingMutations(eventId) {
+    return pendingMutations.some(m => m.eventId === eventId);
+}
+
+function mutationUrl(path) {
+    return `${API_BASE}${path}${path.includes('?') ? '&' : '?'}includeStatus=1`;
+}
+
+function withPendingMutations(eventId, status) {
+    const ops = pendingMutations.filter(m => m.eventId === eventId && m.apply);
+    if (!ops.length) return status;
+    const draft = structuredClone(status);
+    for (const op of ops) {
+        try { op.apply(draft); } catch (err) { console.warn('[optimistic] apply failed', err); }
+    }
+    return draft;
+}
+
+/** silent: background re-render that yields to an open score editor / stats filter (like the poll). */
+function rerenderFromMutationModel(eventId, { silent = false } = {}) {
+    if (currentEventId !== eventId || mutationBase.eventId !== eventId || !mutationBase.status) return;
+    if (silent && shouldSkipEventDetailRefresh()) return;
+    try {
+        renderEventDetail(eventId, withPendingMutations(eventId, mutationBase.status), mutationBase.fromShare, silent);
+    } catch (err) {
+        console.error('[optimistic] render failed', err);
+        mutationRefetchNeeded.add(eventId);
+    }
+}
+
+function refetchAfterMutations(eventId) {
+    if (hasPendingMutations(eventId) || currentEventId !== eventId) return;
+    if (eventDetailLoadInFlight) {
+        setTimeout(() => refetchAfterMutations(eventId), 200);
+        return;
+    }
+    mutationRefetchNeeded.delete(eventId);
+    loadEventDetail(eventId, false, { silent: true });
+}
+
+/**
+ * Queue a server action with an optional optimistic preview.
+ *   apply(statusDraft)  – mutate a /status-shaped draft to show the expected result
+ *   request()           – perform the API call (use mutationUrl for a snapshot back)
+ *   onSuccess(res) / onError(err) – side effects (toasts, court messages) before re-render
+ */
+function runEventMutation(eventId, { apply, request, onSuccess, onError }) {
+    const op = { eventId, apply };
+    pendingMutations.push(op);
+    if (apply) rerenderFromMutationModel(eventId);
+
+    mutationQueue = mutationQueue.then(async () => {
+        let res = null;
+        let error = null;
+        try {
+            res = await request();
+        } catch (err) {
+            error = err;
+        }
+        pendingMutations = pendingMutations.filter(m => m !== op);
+        mutationEpoch++;
+
+        if (res && res.eventStatus && mutationBase.eventId === eventId) {
+            mutationBase = { ...mutationBase, status: res.eventStatus };
+        } else {
+            mutationRefetchNeeded.add(eventId);
+        }
+        try {
+            if (error) onError?.(error); else onSuccess?.(res);
+        } catch (err) {
+            console.error(err);
+        }
+
+        rerenderFromMutationModel(eventId, { silent: true });
+        if (!hasPendingMutations(eventId) && mutationRefetchNeeded.has(eventId)) {
+            refetchAfterMutations(eventId);
+        }
+    });
+}
+
+// ── Optimistic draft helpers (mirror the server's state transitions) ──
+
+function isValidGameScoreClient(a, b) {
+    const high = Math.max(a, b);
+    const low = Math.min(a, b);
+    if (high < 11) return false;
+    if (high - low >= 2) return true;
+    return high === 11 && low === 10;
+}
+
+function findDraftCourt(draft, courtId) {
+    return (draft.courts || []).find(c => String(c.courtId) === String(courtId));
+}
+
+function findDraftTeam(draft, playerId) {
+    return (draft.teams || []).find(t => (t.playerIds || []).includes(playerId));
+}
+
+/** Set a player's (or, in fixed-partner events, their team's) status in a draft. */
+function setDraftPlayerStatus(draft, playerId, status, { pending = false, gamePlayed = false } = {}) {
+    const team = isFixedPartnerEvent(draft) ? findDraftTeam(draft, playerId) : null;
+    const ids = team ? team.playerIds : [playerId];
+    if (team) {
+        if (gamePlayed) team.gamesPlayed = (team.gamesPlayed || 0) + 1;
+        team.status = typeof status === 'function' ? status(team) : status;
+        if (pending) team.pending = true;
+    }
+    ids.forEach(id => {
+        const p = (draft.players || []).find(x => x.id === id);
+        if (!p) return;
+        if (gamePlayed) p.gamesPlayed = (p.gamesPlayed || 0) + 1;
+        p.status = team ? team.status : (typeof status === 'function' ? status(p) : status);
+        if (pending) p.pending = true;
+    });
+}
+
+/** Clear a court's game in a draft; ending counts the game and records it in history. */
+function freeDraftCourt(draft, courtId, { endedScores = null } = {}) {
+    const court = findDraftCourt(draft, courtId);
+    if (!court || !court.game) return;
+    const gameId = court.game.id;
+    const playerIds = [...court.game.team1, ...court.game.team2].map(p => p.id);
+    court.game = null;
+    court.isAvailable = true;
+
+    const ended = !!endedScores;
+    const done = new Set();
+    playerIds.forEach(id => {
+        const team = isFixedPartnerEvent(draft) ? findDraftTeam(draft, id) : null;
+        const key = team ? team.id : id;
+        if (done.has(key)) return;
+        done.add(key);
+        // Server: reaching the target on end-game sends the player/team AWAY.
+        setDraftPlayerStatus(draft, id,
+            ended ? (x => ((x.gamesPlayed || 0) >= (x.targetGames || 0) ? 'AWAY' : 'WAITING')) : 'WAITING',
+            { gamePlayed: ended });
+    });
+
+    const game = (draft.games || []).find(g => g.id === gameId);
+    draft.games = (draft.games || []).filter(g => g.id !== gameId);
+    if (ended && game) {
+        draft.gameHistory = [...(draft.gameHistory || []), {
+            ...game, completed: true, completedAt: new Date().toISOString(), scores: endedScores,
+        }];
+    }
+}
+
+const STATUS_TOAST_LABEL = { WAITING: 'ready', AWAY: 'on a break', RETIRED: 'retired' };
+
+function bindStatusActionButton(btn, eventId) {
+    btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const playerId = btn.dataset.playerId;
+        const newStatus = btn.dataset.status;
+        const name = btn.closest('.player-row')?.querySelector('.player-name')?.firstChild?.textContent?.trim() || 'Player';
+        showToast(`${name} marked ${STATUS_TOAST_LABEL[newStatus] || newStatus}`);
+        runEventMutation(eventId, {
+            apply: draft => setDraftPlayerStatus(draft, playerId, newStatus, { pending: true }),
+            request: () => api(mutationUrl(`/events/${eventId}/players/${playerId}`), {
+                method: 'PATCH',
+                body: JSON.stringify({ status: newStatus })
+            }),
+            onError: err => showToast(`Couldn't update ${name}: ${err.message}`),
+        });
+    });
 }
 
 function togglePlayerGroup(header) {
@@ -4384,23 +4580,26 @@ function bindEventDetailActions(eventId, event, status) {
             }
         }
 
+        // Court actions go through runEventMutation: start / cancel / end render
+        // instantly; auto-allot (players are chosen server-side) shows a pending
+        // court until the response snapshot arrives. All run in click order.
         container.querySelectorAll('.allot-btn').forEach(btn => {
-            btn.addEventListener('click', async (e) => {
+            btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const courtId = btn.dataset.courtId;
-                // Optimistic: dim the whole court card immediately
-                const courtCard = btn.closest('.court-card');
-                courtCard?.classList.add('action-pending');
-                const restore = setButtonLoading(btn, 'Allotting...');
-                const endFlight = beginActionFlight();
-                try {
-                    const res = await api(`${API_BASE}/events/${eventId}/courts/${courtId}/allot`, { method: 'POST' });
-                    if (res.status && res.status === 'WAITING' && res.message) {
-                        deadlockCourtErrors.set(courtId, res.message);
-                        allotmentCourtWarnings.delete(courtId);
-                        showToast(`Court ${courtId}: ${res.message}`);
-                        loadEventDetail(eventId);
-                    } else {
+                runEventMutation(eventId, {
+                    apply: draft => {
+                        const court = findDraftCourt(draft, courtId);
+                        if (court && !court.game) court.pendingAllot = true;
+                    },
+                    request: () => api(mutationUrl(`/events/${eventId}/courts/${courtId}/allot`), { method: 'POST' }),
+                    onSuccess: res => {
+                        if (res.status && res.status === 'WAITING' && res.message) {
+                            deadlockCourtErrors.set(courtId, res.message);
+                            allotmentCourtWarnings.delete(courtId);
+                            showToast(`Court ${courtId}: ${res.message}`);
+                            return;
+                        }
                         deadlockCourtErrors.delete(courtId);
                         const warning = res.warning || res.allotmentWarning;
                         if (warning) {
@@ -4410,23 +4609,16 @@ function bindEventDetailActions(eventId, event, status) {
                             allotmentCourtWarnings.delete(courtId);
                             showToast(`Court ${courtId} allotted`);
                         }
-                        loadEventDetail(eventId);
-                    }
-                } catch (err) {
-                    courtCard?.classList.remove('action-pending');
-                    restore();
-                    if (err.message && err.message.includes('No valid partner/opponent combination found')) {
+                    },
+                    onError: err => {
                         deadlockCourtErrors.set(courtId, err.message);
-                        showToast(`Court ${courtId}: Cannot allot right now`);
-                        loadEventDetail(eventId);
-                    } else {
-                        deadlockCourtErrors.set(courtId, err.message);
-                        showToast(err.message);
-                        loadEventDetail(eventId);
-                    }
-                } finally {
-                    endFlight();
-                }
+                        if (err.message && err.message.includes('No valid partner/opponent combination found')) {
+                            showToast(`Court ${courtId}: Cannot allot right now`);
+                        } else {
+                            showToast(err.message);
+                        }
+                    },
+                });
             });
         });
 
@@ -4438,85 +4630,76 @@ function bindEventDetailActions(eventId, event, status) {
             });
         });
 
-        container.querySelectorAll('.cancel-allot-btn').forEach(btn => {
-            btn.addEventListener('click', async (e) => {
-                e.stopPropagation();
-                const courtId = btn.dataset.courtId;
-                const courtCard = btn.closest('.court-card');
-                courtCard?.classList.add('action-pending');
-                const endFlight = beginActionFlight();
-                try {
-                    await api(`${API_BASE}/events/${eventId}/courts/${courtId}/allot`, { method: 'DELETE' });
+        const cancelAllotment = (courtId, doneMessage) => {
+            showToast(doneMessage);
+            runEventMutation(eventId, {
+                apply: draft => freeDraftCourt(draft, courtId),
+                request: () => api(mutationUrl(`/events/${eventId}/courts/${courtId}/allot`), { method: 'DELETE' }),
+                onSuccess: () => {
                     deadlockCourtErrors.delete(courtId);
                     allotmentCourtWarnings.delete(courtId);
-                    showToast('Allotment cancelled');
-                    loadEventDetail(eventId);
-                } catch (err) {
-                    courtCard?.classList.remove('action-pending');
-                    showToast(err.message);
-                } finally {
-                    endFlight();
-                }
+                },
+                onError: err => showToast(`Court ${courtId}: ${err.message}`),
+            });
+        };
+
+        container.querySelectorAll('.cancel-allot-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                cancelAllotment(btn.dataset.courtId, 'Allotment cancelled');
             });
         });
 
         container.querySelectorAll('.start-game-btn').forEach(btn => {
-            btn.addEventListener('click', async (e) => {
+            btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const gameId = btn.dataset.gameId;
-                const courtCard = btn.closest('.court-card');
-                courtCard?.classList.add('action-pending');
-                const restore = setButtonLoading(btn, 'Starting...');
-                const endFlight = beginActionFlight();
-                try {
-                    await api(`${API_BASE}/events/${eventId}/games/${gameId}/start`, { method: 'POST' });
-                    showToast('Game started');
-                    loadEventDetail(eventId);
-                } catch (err) {
-                    courtCard?.classList.remove('action-pending');
-                    restore();
-                    showToast(err.message);
-                } finally {
-                    endFlight();
-                }
+                showToast('Game started');
+                runEventMutation(eventId, {
+                    apply: draft => {
+                        const court = (draft.courts || []).find(c => c.game && c.game.id === gameId);
+                        if (court) court.game.started = true;
+                        const game = (draft.games || []).find(g => g.id === gameId);
+                        if (game) game.started = true;
+                    },
+                    request: () => api(mutationUrl(`/events/${eventId}/games/${gameId}/start`), { method: 'POST' }),
+                    onError: err => showToast(err.message),
+                });
             });
         });
 
         container.querySelectorAll('.end-game-btn').forEach(btn => {
-            btn.addEventListener('click', async (e) => {
+            btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const gameId = btn.dataset.gameId;
                 const card = document.querySelector(`.court-game-card[data-game-id="${gameId}"]`);
+                const courtId = card?.dataset.courtId;
                 const inputs = card.querySelectorAll('.score-input');
                 let score1 = parseInt(inputs[0].value) || 0;
                 let score2 = parseInt(inputs[1].value) || 0;
                 if (score1 === 0 && score2 === 0) {
                     [score1, score2] = randomValidScore();
                 }
-                const courtCard = btn.closest('.court-card');
-                courtCard?.classList.add('action-pending');
-                const restore = setButtonLoading(btn, 'Ending...');
-                const endFlight = beginActionFlight();
-                try {
-                    const res = await api(`${API_BASE}/events/${eventId}/games/${gameId}/end`, {
+                // Same rule the server enforces; reject here rather than free the court and snap back.
+                if (!isValidGameScoreClient(score1, score2)) {
+                    showToast('Invalid score: one team must reach 11 and win by 2 (11-10 golden point is allowed)');
+                    return;
+                }
+                showToast('Game ended!');
+                runEventMutation(eventId, {
+                    apply: draft => freeDraftCourt(draft, courtId, { endedScores: [score1, score2] }),
+                    request: () => api(mutationUrl(`/events/${eventId}/games/${gameId}/end`), {
                         method: 'POST',
                         body: JSON.stringify({ score_team1: score1, score_team2: score2 })
-                    });
-                    localGameScores.delete(gameId);
-                    showToast('Game ended!');
-                    loadEventDetail(eventId);
-                } catch (err) {
-                    courtCard?.classList.remove('action-pending');
-                    restore();
-                    showToast(err.message);
-                } finally {
-                    endFlight();
-                }
+                    }),
+                    onSuccess: () => localGameScores.delete(gameId),
+                    onError: err => showToast(`Court ${courtId}: ${err.message}`),
+                });
             });
         });
 
         container.querySelectorAll('.cancel-game-btn').forEach(btn => {
-            btn.addEventListener('click', async (e) => {
+            btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const gameId = btn.dataset.gameId;
                 const card = document.querySelector(`.court-game-card[data-game-id="${gameId}"]`);
@@ -4531,13 +4714,7 @@ function bindEventDetailActions(eventId, event, status) {
                     showToast('Cancellation aborted');
                     return;
                 }
-                try {
-                    await api(`${API_BASE}/events/${eventId}/courts/${courtId}/allot`, { method: 'DELETE' });
-                    showToast('Game cancelled');
-                    loadEventDetail(eventId);
-                } catch (err) {
-                    showToast(err.message);
-                }
+                cancelAllotment(courtId, 'Game cancelled');
             });
         });
 
@@ -4546,23 +4723,7 @@ function bindEventDetailActions(eventId, event, status) {
         });
         bindCourtScoreExpand(container, eventId);
 
-        container.querySelectorAll('.status-action-btn').forEach(btn => {
-            btn.addEventListener('click', async (e) => {
-                e.stopPropagation();
-                const playerId = btn.dataset.playerId;
-                const newStatus = btn.dataset.status;
-                try {
-                    await api(`${API_BASE}/events/${eventId}/players/${playerId}`, {
-                        method: 'PATCH',
-                        body: JSON.stringify({ status: newStatus })
-                    });
-                    showToast(`Player marked as ${newStatus}`);
-                    loadEventDetail(eventId);
-                } catch (err) {
-                    showToast(err.message);
-                }
-            });
-        });
+        container.querySelectorAll('.status-action-btn').forEach(btn => bindStatusActionButton(btn, eventId));
     }
 
     container.querySelectorAll('.game-score-edit').forEach(el => {

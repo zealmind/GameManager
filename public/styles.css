@@ -786,6 +786,12 @@ a.nav-btn {
     align-items: center;
     padding: 2px 0;
     border-bottom: 1px solid var(--border);
+    transition: opacity 0.2s ease;
+}
+
+/* Status change shown optimistically; server confirmation still pending */
+.player-row.status-pending {
+    opacity: 0.65;
 }
 
 .player-row:last-child {

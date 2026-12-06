@@ -2,10 +2,9 @@ import { Router } from 'express';
 import { Database } from '../storage/Database';
 import { SchedulingService } from '../services/SchedulingService';
 import { createGame, Game } from '../models/Game';
-import type { EventTeam } from '../models/Event';
 import { authenticate, AuthenticatedRequest, ShareAccess } from '../middleware/auth';
 import { withEventAccess, requireOwnerOrModerator, loadEvent } from '../middleware/eventAccess';
-import { buildKocSummary } from '../services/KingOfCourtsService';
+import { buildEventStatus, withEventStatus } from '../services/eventStatus';
 
 const router = Router();
 const db = Database.getInstance();
@@ -51,7 +50,7 @@ router.delete('/:eventId/courts/:courtId/allot', withEventAccess as any, loadEve
       db.client.execute('DELETE FROM games WHERE id = ?', [active.id]),
       db.persistRegistrations(req.params.eventId as string, playerIds),
     ]);
-    res.json({ success: true });
+    res.json(withEventStatus(req, { success: true }));
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -177,10 +176,10 @@ router.post('/:eventId/courts/:courtId/allot-manual', withEventAccess as any, lo
         db.persistNewGame(result.game, false),
         db.persistRegistrations(req.params.eventId as string, partialPlayerIds),
       ]);
-      return res.status(201).json({
+      return res.status(201).json(withEventStatus(req, {
         ...result.game,
         ...(result.warning ? { warning: result.warning } : {})
-      });
+      }));
     }
 
     const game = createGame(req.params.eventId as string, courtId, team1Clean, team2Clean);
@@ -194,7 +193,7 @@ router.post('/:eventId/courts/:courtId/allot-manual', withEventAccess as any, lo
       db.persistNewGame(game, false),
       db.persistRegistrations(req.params.eventId as string, allGamePlayers),
     ]);
-    res.status(201).json(game);
+    res.status(201).json(withEventStatus(req, game));
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -212,14 +211,14 @@ router.post('/:eventId/courts/:courtId/allot', withEventAccess as any, loadEvent
     }
     const courtId = parseInt(req.params.courtId as string, 10);
     const result = schedulingService.assignNextGame(req.params.eventId as string, courtId);
-    
+
     if (!result.success) {
       if (result.shouldWait) {
-        return res.status(200).json({
+        return res.status(200).json(withEventStatus(req, {
           message: result.reason,
           blockingConstraints: result.blockingConstraints,
           status: 'WAITING'
-        });
+        }));
       }
       return res.status(409).json({
         error: result.reason,
@@ -234,10 +233,10 @@ router.post('/:eventId/courts/:courtId/allot', withEventAccess as any, loadEvent
       db.persistNewGame(game, false),
       db.persistRegistrations(req.params.eventId as string, playerIds),
     ]);
-    res.status(201).json({
+    res.status(201).json(withEventStatus(req, {
       ...game,
       ...(result.warning ? { warning: result.warning } : {})
-    });
+    }));
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -256,7 +255,7 @@ router.post('/:eventId/games/:gameId/start', withEventAccess as any, loadEvent a
     }
     // Only the one game row changed — skip full persistEvent
     await db.persistGameState(result.game!, false);
-    res.json(result.game);
+    res.json(withEventStatus(req, result.game));
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -285,7 +284,7 @@ router.post('/:eventId/games/:gameId/end', withEventAccess as any, loadEvent as 
       db.persistGameState(game, true),
       db.persistRegistrations(req.params.eventId as string, playerIds),
     ]);
-    res.json(game);
+    res.json(withEventStatus(req, game));
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -359,143 +358,7 @@ router.get('/:eventId/status', withEventAccess as any, loadEvent as any, async (
       await db.persistEvent(req.params.eventId as string);
     }
 
-    const avgGames = event.getAverageGamesPlayed();
-    const availablePlayers = event.getAvailablePlayers();
-    const playingPlayersCount = Array.from(event.registrations.values()).filter((r: any) => r.status === 'PLAYING').length;
-    const waitingPlayersCount = Array.from(event.registrations.values()).filter((r: any) => r.status === 'WAITING').length;
-    const awayPlayersCount = Array.from(event.registrations.values()).filter((r: any) => r.status === 'AWAY').length;
-    const retiredPlayersCount = Array.from(event.registrations.values()).filter((r: any) => r.status === 'RETIRED').length;
-    const unavailablePlayersCount = Array.from(event.registrations.values()).filter((r: any) => r.status === 'UNAVAILABLE').length;
-    const fulfilledPlayersCount = Array.from(event.registrations.values()).filter((r: any) => r.gamesPlayedCount >= r.targetGames).length;
-
-    const courts: any[] = [];
-    for (let c = 1; c <= event.courts; c++) {
-      const active = event.games.find((g: Game) => !g.completed && g.courtId === c);
-      courts.push({
-        courtId: c,
-        isAvailable: !active,
-        game: active ? {
-          id: active.id,
-          gameNumber: active.gameNumber,
-           team1: active.players.team1.map((id: string) => ({
-             id,
-             name: event.players.get(id)?.name || id.slice(0,8)
-           })),
-           team2: active.players.team2.map((id: string) => ({
-             id,
-             name: event.players.get(id)?.name || id.slice(0,8)
-           })),
-          started: active.started,
-          scores: active.scores,
-          allotmentWarning: active.allotmentWarning || null
-        } : null
-      });
-    }
-
-    const activeGames = event.games.filter((g: Game) => !g.completed);
-
-    const ev = event as any;
-    const teams = event.isFixedPartnerDoubles()
-      ? event.getTeams().map((team: EventTeam) => ({
-          id: team.id,
-          playerIds: team.playerIds,
-          gamesPlayed: team.gamesPlayed,
-          targetGames: team.targetGames,
-          status: team.status,
-          priority: team.priority,
-          players: team.playerIds.map((pid: string) => {
-            const p = event.players.get(pid);
-            const reg = event.registrations.get(pid);
-            return {
-              id: pid,
-              name: p?.name || pid.slice(0, 8),
-              nickName: reg?.nickName,
-            };
-          }),
-        }))
-      : [];
-
-    res.json({
-      // --- identity / metadata (replaces separate GET /events/:id call) ---
-      id: event.id,
-      name: event.name,
-      format: event.format,
-      ownerId: ev.ownerId,
-      numCourts: event.courts,
-      totalGamesToPlay: event.totalGamesToPlay,
-      teams,
-      ...(event.isKingOfCourts() ? { koc: buildKocSummary(event) } : {}),
-      sharedAccess: event.sharedAccess,
-      registrations: Array.from(event.registrations.values()),
-      games: event.games,
-      gameHistory: event.gameHistory,
-      // --- legacy alias kept for any callers that used eventId ---
-      eventId: event.id,
-      eventName: event.name,
-      // --- live counts ---
-      gamesPlayed: event.gameHistory.length,
-      gamesRemaining: event.totalGamesToPlay - event.gameHistory.length,
-      averageGamesPlayed: avgGames,
-      availablePlayers: availablePlayers.length,
-      waitingPlayers: waitingPlayersCount,
-      playingPlayers: playingPlayersCount,
-      awayPlayers: awayPlayersCount,
-      retiredPlayers: retiredPlayersCount,
-      unavailablePlayers: unavailablePlayersCount,
-      fulfilledPlayers: fulfilledPlayersCount,
-      isComplete: event.isComplete(),
-      isStarted: event.isStarted(),
-      startedAt: event.startedAt,
-      isEnded: event.isEnded(),
-      endedAt: event.endedAt,
-      city: event.city,
-      source: event.source,
-      courts,
-      players: Array.from(event.players.values()).map((p: any) => {
-        const reg = event.registrations.get(p.id);
-        const partnerIds = reg?.partners || [];
-        const partnerNames = partnerIds.map((pid: string) => {
-          const partner = event.players.get(pid);
-          return partner ? partner.name : pid.slice(0, 8);
-        });
-        const fixedPartnerId = reg?.fixedPartnerId;
-        const fixedPartner = fixedPartnerId ? event.players.get(fixedPartnerId) : undefined;
-        return {
-          id: p.id,
-          name: p.name,
-          nickName: reg?.nickName,
-          duprId: p.duprId,
-          ownerId: p.ownerId,
-          gamesPlayed: reg?.gamesPlayedCount || 0,
-          targetGames: reg?.targetGames || 0,
-          status: reg?.status || 'UNKNOWN',
-          partners: partnerNames,
-          partnerIds,
-          fixedPartnerId,
-          fixedPartnerName: fixedPartner?.name,
-        };
-      }),
-      activeGames: activeGames.map((g: Game) => ({
-        id: g.id,
-        courtId: g.courtId,
-        team1: {
-          ids: g.players.team1,
-          names: g.players.team1.map((id: string) => {
-            const p = event.players.get(id);
-            return p ? p.name : id.slice(0,8);
-          })
-        },
-        team2: {
-          ids: g.players.team2,
-          names: g.players.team2.map((id: string) => {
-            const p = event.players.get(id);
-            return p ? p.name : id.slice(0,8);
-          })
-        },
-        started: g.started,
-        scores: g.scores
-      }))
-    });
+    res.json(buildEventStatus(event));
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
   }
