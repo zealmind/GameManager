@@ -70,10 +70,18 @@ describe('Event status snapshot on mutations', () => {
     expect(start.status).toBe(200);
     expect(start.json.eventStatus.courts[0].game.started).toBe(true);
 
+    const live = await call('POST', `/events/${eventId}/games/${allot.json.id}/score?includeStatus=1`, { score_team1: 6, score_team2: 4 });
+    expect(live.status).toBe(200);
+    expect(live.json.eventStatus.courts[0].game.scores).toEqual([6, 4]);
+
     const end = await call('POST', `/events/${eventId}/games/${allot.json.id}/end?includeStatus=1`, { score_team1: 11, score_team2: 7 });
     expect(end.status).toBe(200);
     expect(end.json.eventStatus.courts[0].game).toBeNull();
     expect(end.json.eventStatus.gameHistory).toHaveLength(1);
+
+    const fixed = await call('POST', `/events/${eventId}/games/${allot.json.id}/score?includeStatus=1`, { score_team1: 11, score_team2: 9 });
+    expect(fixed.status).toBe(200);
+    expect(fixed.json.eventStatus.gameHistory[0].scores).toEqual([11, 9]);
 
     const again = await call('POST', `/events/${eventId}/courts/2/allot?includeStatus=1`);
     expect(again.status).toBe(201);

@@ -262,10 +262,10 @@ function applyScorePairToEditor(root, gameId, score1, score2) {
     if (valueEl) valueEl.textContent = `${score1}-${score2}`;
 }
 
-async function closeCourtScoreEditor(gameId, { save = true, eventId = null } = {}) {
+function closeCourtScoreEditor(gameId, { save = true, eventId = null } = {}) {
     const card = document.querySelector(`.court-game-card[data-game-id="${gameId}"]`);
-    const courtCard = card?.closest('.court-card');
     const scores = card?.querySelector(`.court-scores[data-game-id="${gameId}"]`);
+    let toSave = null;
     if (scores) {
         if (!save && courtScoreEditSnapshot?.gameId === gameId) {
             applyScorePairToEditor(scores, gameId, courtScoreEditSnapshot.score1, courtScoreEditSnapshot.score2);
@@ -273,20 +273,7 @@ async function closeCourtScoreEditor(gameId, { save = true, eventId = null } = {
         } else {
             const { score1, score2 } = syncCourtScoreCompactDisplay(scores, gameId);
             setGameLocalScore(gameId, score1, score2);
-            if (save && eventId) {
-                courtCard?.classList.add('action-pending');
-                try {
-                    await api(`${API_BASE}/events/${eventId}/games/${gameId}/score`, {
-                        method: 'POST',
-                        body: JSON.stringify({ score_team1: score1, score_team2: score2 })
-                    });
-                    localGameScores.delete(gameId);
-                } catch (err) {
-                    // keep local draft on failure
-                } finally {
-                    courtCard?.classList.remove('action-pending');
-                }
-            }
+            if (save && eventId) toSave = [score1, score2];
         }
         scores.querySelector('.court-score-expanded')?.classList.add('hidden');
         scores.querySelector('.court-score-compact')?.classList.remove('hidden');
@@ -294,6 +281,32 @@ async function closeCourtScoreEditor(gameId, { save = true, eventId = null } = {
     card?.classList.remove('is-editing-score');
     if (courtScoreEditSnapshot?.gameId === gameId) courtScoreEditSnapshot = null;
     if (editingCourtScoreGameId === gameId) editingCourtScoreGameId = null;
+
+    // Editor is closed before queuing so the optimistic re-render doesn't reopen it.
+    // The court stays usable; the save is ordered with any End Game clicked after it.
+    if (toSave) {
+        const [score1, score2] = toSave;
+        runEventMutation(eventId, {
+            apply: draft => {
+                const court = (draft.courts || []).find(c => c.game && c.game.id === gameId);
+                if (court) court.game.scores = [score1, score2];
+                const game = (draft.games || []).find(g => g.id === gameId);
+                if (game) game.scores = [score1, score2];
+            },
+            request: () => api(mutationUrl(`/events/${eventId}/games/${gameId}/score`), {
+                method: 'POST',
+                body: JSON.stringify({ score_team1: score1, score_team2: score2 })
+            }),
+            onSuccess: () => {
+                // Only drop the local draft if it wasn't changed again since this save.
+                const s1 = getGameLocalScore(gameId, 0);
+                const s2 = getGameLocalScore(gameId, 1);
+                if (s1 === score1 && s2 === score2) localGameScores.delete(gameId);
+            },
+            // The local draft is kept, so the court still shows (and End Game still sends) it.
+            onError: err => showToast(`Score not saved: ${err.message}`),
+        });
+    }
 }
 
 function bindScoreEditor(container, eventId, { autoSaveOnBlur = false } = {}) {
@@ -4753,22 +4766,19 @@ function bindEventDetailActions(eventId, event, status) {
             const gameId = btn.dataset.gameId;
             const editRow = container.querySelector(`.game-score-edit[data-game-id="${gameId}"]`);
             const { score1, score2 } = readScorePairFromEditor(editRow, gameId);
-            const courtCard = btn.closest('.court-card');
-            courtCard?.classList.add('action-pending');
-            try {
-                await api(`${API_BASE}/events/${eventId}/games/${gameId}/score`, {
+            localGameScores.delete(gameId);
+            editingCompletedScoreGameId = null;
+            showToast('Score updated');
+            runEventMutation(eventId, {
+                apply: draft => {
+                    (draft.gameHistory || []).forEach(g => { if (g.id === gameId) g.scores = [score1, score2]; });
+                },
+                request: () => api(mutationUrl(`/events/${eventId}/games/${gameId}/score`), {
                     method: 'POST',
                     body: JSON.stringify({ score_team1: score1, score_team2: score2 })
-                });
-                localGameScores.delete(gameId);
-                editingCompletedScoreGameId = null;
-                showToast('Score updated');
-                loadEventDetail(eventId);
-            } catch (err) {
-                showToast(err.message);
-            } finally {
-                courtCard?.classList.remove('action-pending');
-            }
+                }),
+                onError: err => showToast(`Score not saved: ${err.message}`),
+            });
         });
     });
 
@@ -4778,7 +4788,12 @@ function bindEventDetailActions(eventId, event, status) {
             const gameId = btn.dataset.gameId;
             localGameScores.delete(gameId);
             editingCompletedScoreGameId = null;
-            loadEventDetail(eventId);
+            // Just closes the editor: re-render locally, no network needed.
+            if (mutationBase.eventId === eventId && mutationBase.status) {
+                rerenderFromMutationModel(eventId);
+            } else {
+                loadEventDetail(eventId);
+            }
         });
     });
 

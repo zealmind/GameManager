@@ -314,7 +314,7 @@ router.post('/:eventId/games/:gameId/score', withEventAccess as any, loadEvent a
       activeGame.scores = scores;
       // Targeted write: only the scores column on this one game row
       await db.persistGameScore(gameId, scores);
-      return res.json(activeGame);
+      return res.json(withEventStatus(req, activeGame));
     }
 
     // Completed game: update history (and any leftover active copy)
@@ -327,7 +327,7 @@ router.post('/:eventId/games/:gameId/score', withEventAccess as any, loadEvent a
 
     // Targeted write: only the scores column on this one game row
     await db.persistGameScore(gameId, scores);
-    res.json(completedGame);
+    res.json(withEventStatus(req, completedGame));
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
   }
