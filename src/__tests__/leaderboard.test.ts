@@ -31,10 +31,11 @@ describe('Public leaderboard', () => {
   });
 
   let gameSeq = 0;
-  /** Adds a completed game and marks the event ended (only ended events count). */
+  /** Adds a completed game and marks the event ended and approved (only those count). */
   function finished(event: Event, team1: string[], team2: string[], when: string, result: { scores?: [number, number]; winnerTeam?: 1 | 2 }): void {
     event.startedAt = event.startedAt || new Date(when);
     event.endedAt = new Date(when);
+    event.leaderboardReview = { status: 'APPROVED', by: 'test', at: when };
     played(event, team1, team2, when, result);
   }
 
@@ -123,9 +124,77 @@ describe('Public leaderboard', () => {
     expect(body.options.cities).toEqual(['Pune']);
     expect([...body.ranked, ...body.provisional].find((e: any) => e.name === 'A')).toMatchObject({ wins: 1, losses: 0 });
 
+    // Ended but not yet approved: still excluded.
     live.endedAt = new Date('2026-04-02T12:00:00Z');
     ({ body } = await getBoard());
+    expect(body.totalGames).toBe(1);
+
+    live.leaderboardReview = { status: 'APPROVED', by: 'test', at: '2026-04-03T00:00:00Z' };
+    ({ body } = await getBoard());
     expect(body.totalGames).toBe(2);
+  });
+
+  it('lets only super users approve, reject or reopen ended events, and locks approved scores', async () => {
+    const originalEnv = process.env.SUPER_USER_EMAILS;
+    process.env.SUPER_USER_EMAILS = 'admin@test.local';
+    try {
+      const adminId = (await db.createUser('admin@test.local', 'Admin', 'local')).id;
+      const admin = signJwt(adminId);
+      const alice = signJwt(aliceId);
+      const p = await Promise.all(['A', 'B', 'C', 'D'].map((n, i) => db.createPlayer(n, aliceId, `V${i}`)));
+      const ev = await db.createEvent('Saturday Social', 4, 1, aliceId, 'ROTATING_DOUBLES', 'Pune');
+      ev.start();
+      played(ev, [p[0].id, p[1].id], [p[2].id, p[3].id], '2026-05-01T10:00:00Z', { scores: [11, 6] });
+      const gameId = ev.gameHistory[0].id;
+      const notEnded = await db.createEvent('Still running', 4, 1, aliceId);
+      notEnded.start();
+      ev.endedAt = new Date('2026-05-01T12:00:00Z');
+      await db.persistEvent(ev.id);
+
+      const call = async (method: string, path: string, token: string, body?: unknown) => {
+        const res = await fetch(`${base}${path}`, {
+          method,
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return { status: res.status, body: await res.json() as any };
+      };
+
+      // Pending by default; organiser sees the status; nothing on the leaderboard yet.
+      expect((await call('GET', `/events/${ev.id}/status`, alice)).body.leaderboardStatus).toBe('PENDING');
+      expect((await getBoard()).body.totalGames).toBe(0);
+
+      expect((await call('GET', '/admin/leaderboard/events', alice)).status).toBe(403);
+      const pending = await call('GET', '/admin/leaderboard/events?status=PENDING', admin);
+      expect(pending.body.counts).toEqual({ PENDING: 1, APPROVED: 0, REJECTED: 0 });
+      expect(pending.body.events[0]).toMatchObject({
+        name: 'Saturday Social', games: 1, players: 4, playersWithDupr: 4, owner: { name: 'Alice' },
+      });
+
+      expect((await call('POST', `/admin/leaderboard/events/${notEnded.id}/review`, admin, { status: 'APPROVED' })).status).toBe(400);
+      expect((await call('POST', `/admin/leaderboard/events/${ev.id}/review`, alice, { status: 'APPROVED' })).status).toBe(403);
+
+      const approved = await call('POST', `/admin/leaderboard/events/${ev.id}/review`, admin, { status: 'APPROVED' });
+      expect(approved.body).toMatchObject({ status: 'APPROVED', review: { by: 'Admin <admin@test.local>' } });
+      expect((await getBoard()).body.totalGames).toBe(1);
+
+      // Approved scores are locked for the organiser.
+      const edit = await call('POST', `/events/${ev.id}/games/${gameId}/score`, alice, { score_team1: 3, score_team2: 11 });
+      expect(edit.status).toBe(409);
+
+      // Back to review unlocks scores and removes the games from the leaderboard.
+      await call('POST', `/admin/leaderboard/events/${ev.id}/review`, admin, { status: 'PENDING' });
+      expect((await getBoard()).body.totalGames).toBe(0);
+      expect((await call('POST', `/events/${ev.id}/games/${gameId}/score`, alice, { score_team1: 3, score_team2: 11 })).status).toBe(200);
+
+      const rejected = await call('POST', `/admin/leaderboard/events/${ev.id}/review`, admin, { status: 'REJECTED', note: 'Test event' });
+      expect(rejected.body).toMatchObject({ status: 'REJECTED', review: { note: 'Test event' } });
+      expect((await getBoard()).body.totalGames).toBe(0);
+      const list = await call('GET', '/events', alice);
+      expect(list.body.find((e: any) => e.id === ev.id)).toMatchObject({ leaderboardStatus: 'REJECTED' });
+    } finally {
+      process.env.SUPER_USER_EMAILS = originalEnv;
+    }
   });
 
   it('ranks only players with the minimum number of games', async () => {

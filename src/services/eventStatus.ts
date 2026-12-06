@@ -1,4 +1,4 @@
-import type { Event, EventTeam } from '../models/Event';
+import { leaderboardStatus, type Event, type EventTeam } from '../models/Event';
 import type { Game } from '../models/Game';
 import { buildKocSummary } from './KingOfCourtsService';
 
@@ -80,6 +80,8 @@ export function buildEventStatus(event: Event): any {
     endedAt: event.endedAt,
     city: event.city,
     source: event.source,
+    leaderboardStatus: leaderboardStatus(event),
+    leaderboardReview: event.leaderboardReview,
     courts,
     players: Array.from(event.players.values()).map((p: any) => {
       const reg = event.registrations.get(p.id);

@@ -29,6 +29,8 @@ export interface ImportOptions {
   eventName: string;
   /** Overrides the city derived from the sheet's location column. */
   city?: string;
+  /** Who is importing (recorded as the leaderboard approver of a new event). */
+  reviewer?: string;
 }
 
 interface SidePlayer { name: string; duprId: string }
@@ -337,6 +339,13 @@ export async function importResults(
     event = new Event(eventName, 1, 1, format);
     event.id = eventId;
     event.source = 'IMPORT';
+    // Only super users can import, so a new offline event is approved for the leaderboard by its importer.
+    event.leaderboardReview = {
+      status: 'APPROVED',
+      by: options.reviewer || 'Importer',
+      at: new Date().toISOString(),
+      note: 'Approved on import',
+    };
   }
   if (summary.event.city) event.city = summary.event.city;
 

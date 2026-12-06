@@ -483,7 +483,11 @@ function renderSuperUserBar(user) {
                 <span>View as user</span>
                 <select id="act-as-select"><option value="">Loading users…</option></select>
             </label>
-            ${user.isSuperUser ? '<button class="btn btn-secondary btn-sm" id="import-results-btn">Import results (DUPR sheet)</button>' : ''}
+            ${user.isSuperUser ? `
+            <div class="super-user-actions">
+                <button class="btn btn-secondary btn-sm" id="leaderboard-review-btn">Leaderboard approvals <span class="review-count" id="review-pending-count"></span></button>
+                <button class="btn btn-secondary btn-sm" id="import-results-btn">Import results (DUPR sheet)</button>
+            </div>` : ''}
         </div>`;
 }
 
@@ -491,6 +495,11 @@ async function wireSuperUserBar(user) {
     const exitBtn = document.getElementById('exit-act-as-btn');
     if (exitBtn) exitBtn.addEventListener('click', exitActAs);
     document.getElementById('import-results-btn')?.addEventListener('click', openImportResultsModal);
+    const reviewBtn = document.getElementById('leaderboard-review-btn');
+    if (reviewBtn) {
+        reviewBtn.addEventListener('click', () => openLeaderboardReviewModal());
+        refreshPendingReviewCount();
+    }
     const select = document.getElementById('act-as-select');
     if (!select) return;
     try {
@@ -516,6 +525,131 @@ async function wireSuperUserBar(user) {
             showToast(`Could not switch user: ${err.message}`);
         }
     });
+}
+
+// ---------- Leaderboard approval: only ended events approved by a super user count ----------
+
+const LEADERBOARD_STATUS_LABELS = {
+    PENDING: { text: 'Leaderboard: pending review', cls: 'lb-review-pending' },
+    APPROVED: { text: 'On leaderboard', cls: 'lb-review-approved' },
+    REJECTED: { text: 'Not on leaderboard', cls: 'lb-review-rejected' },
+};
+
+/** Badge for an ended event's leaderboard review state (nothing for events still running). */
+function leaderboardStatusBadge(event) {
+    const label = LEADERBOARD_STATUS_LABELS[event?.leaderboardStatus];
+    if (!label) return '';
+    const review = event.leaderboardReview;
+    const title = review
+        ? `${review.status === 'APPROVED' ? 'Approved' : 'Rejected'} by ${review.by}${review.note ? ` — ${review.note}` : ''}`
+        : 'Waiting for a super user to approve this event for the public leaderboard';
+    return ` <span class="lb-review-badge ${label.cls}" title="${escapeHtml(title)}">${label.text}</span>`;
+}
+
+async function refreshPendingReviewCount() {
+    const el = document.getElementById('review-pending-count');
+    if (!el) return;
+    try {
+        const data = await api(`${API_BASE}/admin/leaderboard/events?status=PENDING`);
+        el.textContent = data.counts.PENDING ? String(data.counts.PENDING) : '';
+    } catch {
+        el.textContent = '';
+    }
+}
+
+function openLeaderboardReviewModal(initialStatus = 'PENDING') {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay active';
+    overlay.innerHTML = `
+        <div class="modal review-modal">
+            <div class="modal-header">
+                <div class="modal-title">Leaderboard approvals</div>
+                <button class="modal-close">&times;</button>
+            </div>
+            <p class="text-muted" style="font-size:13px; margin:0 0 10px;">Only approved events count on the public leaderboard. Approving locks the event's scores.</p>
+            <div class="review-tabs" role="tablist">
+                <button class="review-tab" data-status="PENDING">Pending</button>
+                <button class="review-tab" data-status="APPROVED">Approved</button>
+                <button class="review-tab" data-status="REJECTED">Rejected</button>
+            </div>
+            <div id="review-list" class="review-list">Loading…</div>
+        </div>`;
+    document.body.appendChild(overlay);
+    const close = () => { overlay.remove(); refreshPendingReviewCount(); };
+    overlay.querySelector('.modal-close').addEventListener('click', close);
+    closeOnBackdropClick(overlay, close);
+
+    const list = overlay.querySelector('#review-list');
+    let current = initialStatus;
+
+    const actionsFor = (status) => ({
+        PENDING: [['APPROVED', 'Approve', 'btn-primary'], ['REJECTED', 'Reject', 'btn-secondary']],
+        APPROVED: [['PENDING', 'Move back to review', 'btn-secondary']],
+        REJECTED: [['APPROVED', 'Approve', 'btn-primary'], ['PENDING', 'Move back to review', 'btn-secondary']],
+    }[status]);
+
+    async function load() {
+        overlay.querySelectorAll('.review-tab').forEach(t => t.classList.toggle('active', t.dataset.status === current));
+        list.innerHTML = 'Loading…';
+        try {
+            const data = await api(`${API_BASE}/admin/leaderboard/events?status=${current}`);
+            overlay.querySelectorAll('.review-tab').forEach(t => {
+                const n = data.counts[t.dataset.status] || 0;
+                t.textContent = `${t.dataset.status.charAt(0)}${t.dataset.status.slice(1).toLowerCase()} (${n})`;
+            });
+            if (!data.events.length) {
+                list.innerHTML = `<div class="text-muted" style="padding:16px 0; text-align:center;">No ${current.toLowerCase()} events.</div>`;
+                return;
+            }
+            list.innerHTML = data.events.map(e => {
+                const when = formatOfflineDate(e.endedAt);
+                const dupr = `${e.playersWithDupr}/${e.players} players with DUPR ID`;
+                const review = e.review ? `<div class="review-meta">${e.review.status === 'APPROVED' ? 'Approved' : 'Rejected'} by ${escapeHtml(e.review.by)} · ${escapeHtml(formatOfflineDate(e.review.at))}${e.review.note ? ` · “${escapeHtml(e.review.note)}”` : ''}</div>` : '';
+                return `
+                    <div class="review-item" data-id="${escapeHtml(e.id)}">
+                        <div class="review-title">${escapeHtml(e.name)}${e.source === 'IMPORT' ? ` ${OFFLINE_BADGE_HTML}` : ''}</div>
+                        <div class="review-meta">${[when, e.city, getEventFormatLabel(e), `${e.games} games`, dupr].filter(Boolean).map(escapeHtml).join(' · ')}</div>
+                        <div class="review-meta">Organiser: ${escapeHtml(e.owner.name)}${e.owner.email ? ` (${escapeHtml(e.owner.email)})` : ''}</div>
+                        ${review}
+                        ${e.games === 0 ? '<div class="review-meta text-danger">No completed games — nothing would be added to the leaderboard.</div>' : ''}
+                        <div class="review-actions">
+                            ${actionsFor(current).map(([to, label, cls]) => `<button class="btn ${cls} btn-sm" data-to="${to}">${label}</button>`).join('')}
+                        </div>
+                    </div>`;
+            }).join('');
+            list.querySelectorAll('.review-item button[data-to]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const item = btn.closest('.review-item');
+                    const to = btn.dataset.to;
+                    let note;
+                    if (to === 'REJECTED') {
+                        note = prompt('Reason for rejecting (optional, visible to the organiser):', '');
+                        if (note === null) return;
+                    }
+                    const restore = setButtonLoading(btn, '…');
+                    try {
+                        await api(`${API_BASE}/admin/leaderboard/events/${encodeURIComponent(item.dataset.id)}/review`, {
+                            method: 'POST',
+                            body: JSON.stringify({ status: to, note }),
+                        });
+                        showToast(to === 'APPROVED' ? 'Approved for the leaderboard' : to === 'REJECTED' ? 'Rejected' : 'Moved back to review');
+                        load();
+                    } catch (err) {
+                        restore();
+                        showToast(err.message);
+                    }
+                });
+            });
+        } catch (err) {
+            list.innerHTML = `<div class="text-danger">${escapeHtml(err.message)}</div>`;
+        }
+    }
+
+    overlay.querySelectorAll('.review-tab').forEach(t => t.addEventListener('click', () => {
+        current = t.dataset.status;
+        load();
+    }));
+    load();
 }
 
 // ---------- Offline events: results imported from a spreadsheet, not played live in the app ----------
@@ -1594,7 +1728,7 @@ async function loadEventsList() {
             <div class="list-item event-status-${lifecycle}" data-event-id="${e.id}">
                 ${endedOverlay}
                 <div style="flex:1">
-                    <div class="list-item-title">${escapeHtml(e.name)}${isOfflineEvent(e) ? ` ${OFFLINE_BADGE_HTML}` : ''}${isShared ? ' <span class="shared-badge">Shared</span>' : ''} <span class="event-status-badge event-status-badge-${lifecycle}">${statusLabel}</span></div>
+                    <div class="list-item-title">${escapeHtml(e.name)}${isOfflineEvent(e) ? ` ${OFFLINE_BADGE_HTML}` : ''}${isShared ? ' <span class="shared-badge">Shared</span>' : ''} <span class="event-status-badge event-status-badge-${lifecycle}">${statusLabel}</span>${leaderboardStatusBadge(e)}</div>
                     <div class="list-item-meta">${isOfflineEvent(e)
                         ? [formatOfflineDate(e.startedAt), e.city, getEventFormatLabel(e), `${(e.gameHistory || []).length} games imported from score sheet`].filter(Boolean).map(escapeHtml).join(' | ')
                         : `${createdLabel ? `Created ${createdLabel} | ` : ''}${e.city ? `${escapeHtml(e.city)} | ` : ''}${getEventFormatLabel(e)}${isKocEvent(e) ? '' : ` | ${e.totalGamesToPlay} games`} | ${e.courts || 0} courts`}</div>
@@ -2184,6 +2318,8 @@ function renderEventDetail(eventId, status, fromShare = false, silent = false) {
         koc: status.koc,
         city: status.city,
         source: status.source,
+        leaderboardStatus: status.leaderboardStatus,
+        leaderboardReview: status.leaderboardReview,
     };
     const offline = isOfflineEvent(event);
 
@@ -2202,7 +2338,7 @@ function renderEventDetail(eventId, status, fromShare = false, silent = false) {
     const titleEl = document.getElementById('event-title');
     const statusEl = document.getElementById('event-status');
     if (titleEl) {
-        titleEl.innerHTML = `${escapeHtml(event.name)}${offline ? ` ${OFFLINE_BADGE_HTML}` : ''}`;
+        titleEl.innerHTML = `${escapeHtml(event.name)}${offline ? ` ${OFFLINE_BADGE_HTML}` : ''}${leaderboardStatusBadge(event)}`;
     }
     if (statusEl && offline) {
         const games = completedGames.length;

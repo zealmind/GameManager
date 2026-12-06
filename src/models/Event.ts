@@ -35,6 +35,23 @@ export function normalizeCity(raw: unknown): string | undefined | 'invalid' {
   return city.length > CITY_MAX_LENGTH ? 'invalid' : city;
 }
 
+/** A super user's decision on whether an ended event's games count on the public leaderboard. */
+export interface LeaderboardReview {
+  status: 'APPROVED' | 'REJECTED';
+  /** Reviewer's name (and email) at the time of review. */
+  by: string;
+  at: string; // ISO timestamp
+  note?: string;
+}
+
+export type LeaderboardStatus = 'NOT_ENDED' | 'PENDING' | 'APPROVED' | 'REJECTED';
+
+/** No review yet on an ended event means it is waiting for a super user. */
+export function leaderboardStatus(event: { isEnded(): boolean; leaderboardReview?: LeaderboardReview }): LeaderboardStatus {
+  if (!event.isEnded()) return 'NOT_ENDED';
+  return event.leaderboardReview?.status || 'PENDING';
+}
+
 export function teamKey(playerIdA: string, playerIdB: string): string {
   return playerIdA < playerIdB ? `${playerIdA}|${playerIdB}` : `${playerIdB}|${playerIdA}`;
 }
@@ -46,6 +63,8 @@ export class Event {
   city?: string;
   /** Set to 'IMPORT' for events created from an uploaded DUPR results sheet. */
   source?: 'IMPORT';
+  /** Super-user approval for the public leaderboard; absent = pending review. */
+  leaderboardReview?: LeaderboardReview;
   format: EventFormat;
   players: Map<string, Player>; // playerId -> Player (registered in this event)
   registrations: Map<string, EventPlayerRegistration>; // playerId -> EventPlayerRegistration

@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { Database } from '../storage/Database';
-import { Event, normalizeCity, CITY_MAX_LENGTH, type EventFormat } from '../models/Event';
+import { Event, normalizeCity, leaderboardStatus, CITY_MAX_LENGTH, type EventFormat } from '../models/Event';
 import { Player } from '../models/Player';
 import { authenticate, AuthenticatedRequest, ShareAccess } from '../middleware/auth';
 import { withEventAccess, loadEvent } from '../middleware/eventAccess';
@@ -56,6 +56,8 @@ function prepareEventResponse(event: Event) {
     name: event.name,
     city: event.city,
     source: event.source,
+    leaderboardStatus: leaderboardStatus(event),
+    leaderboardReview: event.leaderboardReview,
     format: event.format,
     courts: event.courts,
     totalGamesToPlay: event.totalGamesToPlay,

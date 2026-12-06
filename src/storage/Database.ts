@@ -133,6 +133,7 @@ export class Database {
     for (const sql of [
       'ALTER TABLE events ADD COLUMN city TEXT',
       'ALTER TABLE events ADD COLUMN source TEXT',
+      'ALTER TABLE events ADD COLUMN leaderboard_review TEXT',
     ]) {
       try {
         await this.client.execute(sql);
@@ -406,12 +407,13 @@ export class Database {
     }
 
     stmts.push({
-      sql: `INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city, source)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sql: `INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city, source, leaderboard_review)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               name = excluded.name,
               city = excluded.city,
               source = excluded.source,
+              leaderboard_review = excluded.leaderboard_review,
               courts = excluded.courts,
               totalGamesToPlay = excluded.totalGamesToPlay,
               startedAt = excluded.startedAt,
@@ -433,6 +435,7 @@ export class Database {
         event.koc ? JSON.stringify(event.koc) : null,
         event.city ?? null,
         event.source ?? null,
+        event.leaderboardReview ? JSON.stringify(event.leaderboardReview) : null,
       ],
     });
 
@@ -509,7 +512,7 @@ export class Database {
       }
 
       const eventRows = await this.client.execute(
-        'SELECT id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city, source FROM events'
+        'SELECT id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city, source, leaderboard_review FROM events'
       );
       const regRows = await this.client.execute(
         'SELECT eventId, playerId, gamesPlayedCount, status, targetGames, partners, priority, nick_name, fixed_partner_id, consecutive_games_played FROM registrations'
@@ -600,6 +603,14 @@ export class Database {
         event.id = row.id;
         if (row.city) event.city = row.city as string;
         if (row.source === 'IMPORT') event.source = 'IMPORT';
+        if (row.leaderboard_review) {
+          try {
+            const review = JSON.parse(row.leaderboard_review as string);
+            if (review?.status === 'APPROVED' || review?.status === 'REJECTED') event.leaderboardReview = review;
+          } catch {
+            // unreadable review → treated as pending
+          }
+        }
         event.startedAt = row.startedAt ? new Date(row.startedAt) : undefined;
         event.endedAt = row.endedAt ? new Date(row.endedAt) : undefined;
         event.createdAt = row.createdAt

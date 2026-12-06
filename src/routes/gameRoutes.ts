@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { Database } from '../storage/Database';
 import { SchedulingService } from '../services/SchedulingService';
 import { createGame, Game } from '../models/Game';
+import { leaderboardStatus } from '../models/Event';
 import { authenticate, AuthenticatedRequest, ShareAccess } from '../middleware/auth';
 import { withEventAccess, requireOwnerOrModerator, loadEvent } from '../middleware/eventAccess';
 import { buildEventStatus, withEventStatus } from '../services/eventStatus';
@@ -301,6 +302,13 @@ router.post('/:eventId/games/:gameId/score', withEventAccess as any, loadEvent a
     const event = req.event;
     if (!isOwnerOrModerator(event, req)) {
       return res.status(403).json({ error: 'Forbidden' });
+    }
+
+    // Approved results are on the public leaderboard: lock them so they can't change after review.
+    if (leaderboardStatus(event) === 'APPROVED') {
+      return res.status(409).json({
+        error: 'Scores are locked because this event is approved for the leaderboard. Ask a super user to move it back to review first.',
+      });
     }
 
     const gameId = req.params.gameId as string;

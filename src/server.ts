@@ -8,6 +8,7 @@ import kocRoutes from './routes/kocRoutes';
 import signupRoutes, { publicSignupRoutes } from './routes/signupRoutes';
 import leaderboardRoutes from './routes/leaderboardRoutes';
 import importRoutes from './routes/importRoutes';
+import leaderboardReviewRoutes from './routes/leaderboardReviewRoutes';
 import path from 'node:path';
 
 import { Database } from './storage/Database';
@@ -43,6 +44,9 @@ app.use('/public/signups', publicSignupRoutes);
 
 // Public leaderboard across all events (no login)
 app.use('/public/leaderboard', leaderboardRoutes);
+
+// Super user: approve ended events for the leaderboard
+app.use('/admin/leaderboard', leaderboardReviewRoutes);
 
 // Serve static frontend
 app.use(express.static(path.join(process.cwd(), 'public')));

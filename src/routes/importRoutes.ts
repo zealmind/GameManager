@@ -25,11 +25,12 @@ router.post('/results', authenticate, requireSuperUser, async (req: Authenticate
     if (city !== undefined && city !== null && typeof city !== 'string') {
       return res.status(400).json({ error: 'city must be text' });
     }
+    const reviewer = `${req.user!.name} <${req.user!.email}>`;
     const summary = await importResults(
       Database.getInstance(),
       req.user!.id,
       rows,
-      city ? { eventName, city } : { eventName },
+      city ? { eventName, city, reviewer } : { eventName, reviewer },
       commit === true
     );
     res.json(summary);

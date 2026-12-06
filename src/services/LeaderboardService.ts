@@ -1,4 +1,4 @@
-import type { Event } from '../models/Event';
+import { leaderboardStatus, type Event } from '../models/Event';
 import type { Game } from '../models/Game';
 import type { Player } from '../models/Player';
 
@@ -12,7 +12,7 @@ import type { Player } from '../models/Player';
  *   selected window (year / quarter / city / singles-vs-doubles). Doubles uses the
  *   team's average rating; both partners gain or lose the same amount.
  * - King of the Courts games count via their recorded winner (no points).
- * - Only ended events count; games in active events are ignored.
+ * - Only ended events approved by a super user count (see Event.leaderboardReview).
  */
 
 export type LeaderboardType = 'doubles' | 'singles';
@@ -105,14 +105,14 @@ function gameDate(game: Game, event: Event): Date | undefined {
 }
 
 /**
- * Every completed game with a clear winner and equal, non-empty sides — from ENDED
- * events only. Active / not-started events (often test events) are ignored until
- * their organiser ends them.
+ * Every completed game with a clear winner and equal, non-empty sides — only from
+ * events that have ENDED and been APPROVED by a super user. Active, pending and
+ * rejected events (often test events) are ignored.
  */
 function collectResultGames(events: Event[]): Array<ResultGame & { event: Event }> {
   const out: Array<ResultGame & { event: Event }> = [];
   for (const event of events) {
-    if (!event.isEnded()) continue;
+    if (leaderboardStatus(event) !== 'APPROVED') continue;
     for (const game of event.gameHistory || []) {
       if (!game.completed) continue;
       const winner = gameWinner(game);
