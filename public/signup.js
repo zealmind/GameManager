@@ -11,6 +11,7 @@
 
     let state = null; // { sheet, entries }
     let editingId = null;
+    let payingId = null; // entry whose "I've paid" form is open
     let busy = false;
 
     // ---------- storage (per device) ----------
@@ -89,6 +90,26 @@
         fee: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg>',
     };
 
+    // ---------- UPI ----------
+
+    /**
+     * The UPI ID in the organiser's payment note (name@handle), for the Copy button.
+     * Email addresses are skipped: their domain has a dot, UPI handles do not.
+     */
+    function findUpiId(text) {
+        const match = String(text || '').match(/[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}(?![\w@-]|\.\w)/);
+        return match ? match[0] : '';
+    }
+
+    function utrField(id, value) {
+        return `<div class="su-field">
+            <label for="${id}">UPI transaction ID <span class="su-optional">(optional)</span></label>
+            <input id="${id}" name="utr" inputmode="text" autocomplete="off" maxlength="40" value="${esc(value || '')}"
+                placeholder="e.g. 412345678901">
+            <p class="su-hint">The 12-digit UPI reference in your payment app. It helps the organiser match your payment.</p>
+        </div>`;
+    }
+
     function toast(msg) {
         const el = document.createElement('div');
         el.className = 'su-toast';
@@ -124,12 +145,23 @@
     function renderPayment(sheet) {
         if (!sheet.open || (!sheet.hasPaymentQr && !sheet.paymentInfo)) return '';
         const qrSrc = `${API_BASE}/public/signups/${encodeURIComponent(token)}/qr?v=${encodeURIComponent(sheet.qrVersion)}`;
+        const upiId = findUpiId(sheet.paymentInfo);
+        // A note that is just the UPI ID would repeat what the UPI ID row shows.
+        const note = sheet.paymentInfo.trim() === upiId ? '' : sheet.paymentInfo;
         return `<section class="su-card">
             <h2>Payment</h2>
             <div class="su-pay">
+                ${sheet.fee ? `<div class="su-amount">
+                    <span class="su-amount-label">Amount to pay</span>
+                    <span class="su-amount-value">${esc(sheet.fee)}</span>
+                </div>` : ''}
                 ${sheet.hasPaymentQr ? `<button type="button" class="su-qr-btn" id="su-qr" aria-label="Enlarge payment QR code"><img src="${qrSrc}" alt="Payment QR code"></button>
                     <div class="su-hint">Scan with any payment app · tap to enlarge</div>` : ''}
-                ${sheet.paymentInfo ? `<div class="su-pay-info">${esc(sheet.paymentInfo)}</div>` : ''}
+                ${upiId ? `<div class="su-upi-id">
+                    <div><span class="su-legend">Pay to UPI ID</span><strong>${esc(upiId)}</strong></div>
+                    <button type="button" class="su-btn su-btn-secondary su-copy-btn" id="su-copy-upi" data-upi="${esc(upiId)}">Copy</button>
+                </div>` : ''}
+                ${note ? `<div class="su-pay-info">${esc(note)}</div>` : ''}
             </div>
         </section>`;
     }
@@ -159,6 +191,7 @@
                     ${paymentChoices('su-pay', 'UNPAID')}
                     ${full ? '' : `<p class="su-hint su-pay-note">${spotsNote}</p>`}
                 </div>
+                <div id="su-utr-wrap" hidden>${utrField('su-utr', '')}</div>
                 <div class="su-error" id="su-form-error" hidden></div>
                 <button type="submit" class="su-btn">Enrol</button>
             </form>
@@ -184,6 +217,7 @@
                     <div class="su-field"><label for="su-ephone">Phone number</label>
                         <input id="su-ephone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" value="${esc(e.phone)}"></div>
                     <div class="su-field"><span class="su-legend">Payment</span>${paymentChoices('su-epay', e.paymentStatus)}</div>
+                    <div id="su-eutr-wrap" ${e.paymentStatus === 'UNPAID' ? 'hidden' : ''}>${utrField('su-eutr', e.utr)}</div>
                     <div class="su-error" id="su-edit-error" hidden></div>
                     <div class="su-btn-row">
                         <button type="button" class="su-btn su-btn-secondary" data-cancel-edit>Cancel</button>
@@ -199,7 +233,17 @@
                         </div>
                         <span class="su-pill su-pill-${e.paymentStatus}">${PAYMENT_LABELS[e.paymentStatus]}</span>
                     </div>
-                    ${sheet.open ? `<div class="su-mine-actions">
+                    ${e.utr ? `<div class="su-utr">UPI ref <span>${esc(e.utr)}</span></div>` : ''}
+                    ${sheet.open && payingId === e.id ? `
+                        <form class="su-paid-form" data-paid-form="${esc(e.id)}" novalidate>
+                            ${utrField('su-putr', '')}
+                            <div class="su-error" id="su-paid-error" hidden></div>
+                            <div class="su-btn-row">
+                                <button type="button" class="su-btn su-btn-secondary" data-cancel-paid>Cancel</button>
+                                <button type="submit" class="su-btn">Mark as paid</button>
+                            </div>
+                        </form>` : ''}
+                    ${sheet.open && payingId !== e.id ? `<div class="su-mine-actions">
                         ${e.paymentStatus !== 'PAID' ? `<button type="button" class="su-link-btn" data-mark-paid="${esc(e.id)}">I've paid</button>` : ''}
                         <button type="button" class="su-link-btn" data-edit="${esc(e.id)}">Edit</button>
                         <button type="button" class="su-link-btn su-btn-danger-text" data-withdraw="${esc(e.id)}">Withdraw</button>
@@ -255,7 +299,7 @@
         const form = document.getElementById('su-form');
         if (!form) return null;
         const fd = new FormData(form);
-        return { name: fd.get('name'), phone: fd.get('phone'), pay: fd.get('su-pay'), focus: document.activeElement?.id };
+        return { name: fd.get('name'), phone: fd.get('phone'), pay: fd.get('su-pay'), utr: fd.get('utr'), focus: document.activeElement?.id };
     }
     function restoreDraft(draft) {
         const form = document.getElementById('su-form');
@@ -265,7 +309,9 @@
         if (draft.pay) {
             const radio = document.getElementById(`su-pay-${draft.pay}`);
             if (radio) radio.checked = true;
+            document.getElementById('su-utr-wrap').hidden = draft.pay !== 'PAID';
         }
+        if (draft.utr) form.elements.utr.value = draft.utr;
         if (draft.focus) document.getElementById(draft.focus)?.focus();
     }
 
@@ -297,12 +343,29 @@
             document.body.appendChild(zoom);
         });
 
+        document.getElementById('su-copy-upi')?.addEventListener('click', async (ev) => {
+            const upiId = ev.currentTarget.dataset.upi;
+            try {
+                await navigator.clipboard.writeText(upiId);
+                toast('UPI ID copied — paste it in your payment app');
+            } catch { toast(upiId); }
+        });
+
+        // Show the transaction ID box only when Paid is picked.
+        [['su-pay', 'su-utr-wrap'], ['su-epay', 'su-eutr-wrap']].forEach(([radioName, wrapId]) => {
+            root.querySelectorAll(`input[name="${radioName}"]`).forEach(r => r.addEventListener('change', () => {
+                const wrap = document.getElementById(wrapId);
+                if (wrap) wrap.hidden = r.value === 'UNPAID';
+            }));
+        });
+
         document.getElementById('su-form')?.addEventListener('submit', async (ev) => {
             ev.preventDefault();
             if (busy) return;
             const form = ev.target;
             const fd = new FormData(form);
             const body = { name: String(fd.get('name') || '').trim(), phone: String(fd.get('phone') || '').trim(), paymentStatus: fd.get('su-pay') };
+            if (body.paymentStatus === 'PAID' && String(fd.get('utr') || '').trim()) body.utr = String(fd.get('utr')).trim();
             if (!body.name) return showFieldError('su-form-error', 'Please enter your name.');
             if (body.phone.replace(/\D/g, '').length < 7) return showFieldError('su-form-error', 'Please enter a valid phone number.');
             const done = setBusy(form.querySelector('button[type=submit]'), 'Enrolling…');
@@ -339,6 +402,7 @@
             const id = form.dataset.editForm;
             const fd = new FormData(form);
             const body = { name: String(fd.get('name') || '').trim(), phone: String(fd.get('phone') || '').trim(), paymentStatus: fd.get('su-epay') };
+            if (body.paymentStatus !== 'UNPAID') body.utr = String(fd.get('utr') || '').trim();
             const done = setBusy(form.querySelector('button[type=submit]'), 'Saving…');
             try {
                 const res = await api(`/entries/${encodeURIComponent(id)}`, { method: 'PATCH', body, editKey: keyFor(id) });
@@ -353,17 +417,32 @@
             }
         });
 
-        root.querySelectorAll('[data-mark-paid]').forEach(btn => btn.addEventListener('click', async () => {
+        root.querySelectorAll('[data-mark-paid]').forEach(btn => btn.addEventListener('click', () => {
+            payingId = btn.dataset.markPaid;
+            render();
+            document.getElementById('su-putr')?.focus();
+        }));
+        root.querySelector('[data-cancel-paid]')?.addEventListener('click', () => { payingId = null; render(); });
+
+        root.querySelector('[data-paid-form]')?.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
             if (busy) return;
-            const id = btn.dataset.markPaid;
-            const done = setBusy(btn, 'Saving…');
+            const form = ev.target;
+            const id = form.dataset.paidForm;
+            const utr = String(new FormData(form).get('utr') || '').trim();
+            const body = { paymentStatus: 'PAID', ...(utr ? { utr } : {}) };
+            const done = setBusy(form.querySelector('button[type=submit]'), 'Saving…');
             try {
-                state = await api(`/entries/${encodeURIComponent(id)}`, { method: 'PATCH', body: { paymentStatus: 'PAID' }, editKey: keyFor(id) });
+                state = await api(`/entries/${encodeURIComponent(id)}`, { method: 'PATCH', body, editKey: keyFor(id) });
+                payingId = null;
                 done();
                 render();
                 toast(state.entries.find(e => e.id === id)?.waitlisted ? 'Marked as paid — all spots are taken, you are on the waitlist' : 'Marked as paid — you are enrolled!');
-            } catch (err) { done(); toast(err.message); }
-        }));
+            } catch (err) {
+                done();
+                showFieldError('su-paid-error', err.message);
+            }
+        });
 
         root.querySelectorAll('[data-withdraw]').forEach(btn => btn.addEventListener('click', async () => {
             if (busy) return;
@@ -407,7 +486,7 @@
     }
 
     async function refresh() {
-        if (!state || busy || editingId || document.hidden) return;
+        if (!state || busy || editingId || payingId || document.hidden) return;
         const active = document.activeElement;
         if (active && active.closest && active.closest('form')) return; // don't disturb typing
         try {

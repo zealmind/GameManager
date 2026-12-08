@@ -6355,6 +6355,35 @@ function closeShareModal() {
 
 const SIGNUP_PAYMENT_LABELS = { PAID: 'Paid', PAY_AT_VENUE: 'Pay at venue', UNPAID: 'Not paid' };
 
+/** Grow a textarea with its content (up to 60% of the screen, then it scrolls). */
+function autoGrowTextarea(el) {
+    if (!el) return;
+    const fit = () => {
+        el.style.height = 'auto';
+        const max = Math.round(window.innerHeight * 0.6);
+        el.style.height = `${Math.min(el.scrollHeight + 2, max)}px`;
+        el.style.overflowY = el.scrollHeight + 2 > max ? 'auto' : 'hidden';
+    };
+    if (!el.dataset.autoGrow) {
+        el.dataset.autoGrow = '1';
+        el.addEventListener('input', fit);
+    }
+    fit();
+}
+
+/** Same rule as the server: name@handle, handle without a dot (so not an email). */
+const UPI_ID_RE = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}$/;
+
+/**
+ * Sheets saved before the UPI ID field may hold a free-text note: pull the UPI ID out of it,
+ * else show the note as is so the organiser sees why it does not save.
+ */
+function upiIdForForm(paymentInfo) {
+    const text = String(paymentInfo || '');
+    const match = text.match(/[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}(?![\w@-]|\.\w)/);
+    return match ? match[0] : text;
+}
+
 function buildSignupLink(token) {
     return `${window.location.origin}/signup.html?s=${encodeURIComponent(token)}`;
 }
@@ -6464,8 +6493,10 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                         </div>
                     </div>
                 </div>
-                <div class="form-group"><label for="su-payinfo">Payment note <span class="text-muted">(optional)</span></label>
-                    <textarea id="su-payinfo" name="paymentInfo" rows="2" maxlength="300" placeholder="e.g. UPI ID or payee name">${escapeHtml(sheet.paymentInfo)}</textarea></div>
+                <div class="form-group"><label for="su-payinfo">UPI ID <span class="text-muted">(optional)</span></label>
+                    <input id="su-payinfo" name="paymentInfo" maxlength="300" autocomplete="off" autocapitalize="none" spellcheck="false"
+                        value="${escapeHtml(upiIdForForm(sheet.paymentInfo))}" placeholder="e.g. name@okhdfcbank">
+                    <p class="share-refresh-hint">Players see it under the QR code with a Copy button. Put the amount in Fee; it is shown large above the QR code.</p></div>
                 ${data.sheet ? `<label class="signup-check"><input type="checkbox" name="open" ${sheet.openSetting ? 'checked' : ''}> Accepting signups</label>` : ''}
                 <div id="su-form-error" class="auth-error hidden"></div>
                 <div class="share-modal-actions">
@@ -6474,6 +6505,8 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                 </div>
                 ${data.sheet ? '<button type="button" class="signup-delete-link" id="su-delete">Delete signup sheet</button>' : ''}
             </form>`;
+
+        autoGrowTextarea(body.querySelector('#su-details'));
 
         body.querySelector('#su-qr-file').addEventListener('change', async (e) => {
             const file = e.target.files && e.target.files[0];
@@ -6515,13 +6548,19 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                 details: fd.get('details') || '',
                 fee: fd.get('fee') || '',
                 capacity: fd.get('capacity') === '' ? null : Number(fd.get('capacity')),
-                paymentInfo: fd.get('paymentInfo') || '',
+                paymentInfo: String(fd.get('paymentInfo') || '').replace(/\s/g, ''),
             };
             if (data.sheet) payload.open = fd.get('open') === 'on';
             if (pendingQr !== undefined) payload.paymentQr = pendingQr;
             if (!payload.title) {
                 errorEl.textContent = 'Event title is required';
                 errorEl.classList.remove('hidden');
+                return;
+            }
+            if (payload.paymentInfo && !UPI_ID_RE.test(payload.paymentInfo)) {
+                errorEl.textContent = 'Enter a valid UPI ID, like name@okhdfcbank';
+                errorEl.classList.remove('hidden');
+                body.querySelector('#su-payinfo')?.focus();
                 return;
             }
             const btn = e.target.querySelector('button[type="submit"]');
@@ -6552,6 +6591,7 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
         }
         const openEl = form.elements.open;
         if (openEl && !fd.has('open')) openEl.checked = false;
+        autoGrowTextarea(form.elements.details); // refit to the restored text
     }
 
     function renderOverview() {
@@ -6573,6 +6613,7 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                     ${e.addedByOrganizer
                         ? '<span class="signup-entry-source">Added on event page</span>'
                         : `<a class="signup-entry-phone" href="tel:${escapeHtml(e.phone)}">${escapeHtml(e.phone)}</a>`}
+                    ${e.utr ? `<div class="signup-entry-utr" title="UPI transaction ID given by the player">UPI ref ${escapeHtml(e.utr)}</div>` : ''}
                 </div>
                 <select class="signup-pay-select signup-pay-${e.paymentStatus}" data-entry-id="${e.id}" aria-label="Payment status for ${escapeHtml(e.name)}">
                     ${Object.entries(SIGNUP_PAYMENT_LABELS).map(([v, l]) => `<option value="${v}" ${v === e.paymentStatus ? 'selected' : ''}>${l}</option>`).join('')}

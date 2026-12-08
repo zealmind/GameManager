@@ -41,11 +41,13 @@ export interface SignupSheet {
   format: string;
   details: string;
   fee: string;
-  /** Free text shown next to the QR code, e.g. a UPI ID or payee name. */
+  /**
+   * The organiser's UPI ID (name@handle), shown under the QR code with a Copy button.
+   * Sheets saved before it was validated may still hold free text.
+   */
   paymentInfo: string;
   /** data:image/...;base64,... or null. */
-  paymentQr: string | null;
-  /** Max enrolled (paid) spots; later payers go to the waitlist. null = unlimited. */
+  paymentQr: string | null;  /** Max enrolled (paid) spots; later payers go to the waitlist. null = unlimited. */
   capacity: number | null;
   open: boolean;
   createdAt: string;
@@ -68,6 +70,8 @@ export interface SignupEntry {
   editKeyHash: string;
   /** When the entry was last marked paid; orders the enrolled list. null when unpaid. */
   paidAt: string | null;
+  /** UPI transaction reference (UTR) the payer gave, if any. Optional, not verified. */
+  utr: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -75,7 +79,7 @@ export interface SignupEntry {
 export type SheetInput = Partial<Pick<SignupSheet,
   'title' | 'date' | 'time' | 'format' | 'details' | 'fee' | 'paymentInfo' | 'paymentQr' | 'capacity' | 'open'>>;
 
-export type EntryInput = Partial<Pick<SignupEntry, 'name' | 'phone' | 'paymentStatus'>>;
+export type EntryInput = Partial<Pick<SignupEntry, 'name' | 'phone' | 'paymentStatus' | 'utr'>>;
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -86,6 +90,14 @@ function cleanText(raw: unknown, max: number, label: string, multiline = false):
   value = multiline ? value.trim() : value.replace(/\s+/g, ' ').trim();
   if (value.length > max) return { ok: false, error: `${label} must be at most ${max} characters` };
   return { ok: true, value };
+}
+
+/**
+ * UPI ID (VPA): name@handle, e.g. asha.k@okhdfcbank or 9876543210@ybl.
+ * The handle has no dot, which also rules out email addresses.
+ */
+export function isValidUpiId(value: string): boolean {
+  return /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}$/.test(value);
 }
 
 /** Digits only, keeping a leading '+'. */
@@ -113,7 +125,7 @@ export function validateSheetInput(input: any): Result<SheetInput> {
     ['format', SIGNUP_LIMITS.format, 'Format', false],
     ['details', SIGNUP_LIMITS.details, 'Details', true],
     ['fee', SIGNUP_LIMITS.fee, 'Fee', false],
-    ['paymentInfo', SIGNUP_LIMITS.paymentInfo, 'Payment info', true],
+    ['paymentInfo', SIGNUP_LIMITS.paymentInfo, 'UPI ID', false],
   ];
   for (const [key, max, label, multiline] of textFields) {
     if (input[key] === undefined) continue;
@@ -122,6 +134,12 @@ export function validateSheetInput(input: any): Result<SheetInput> {
     (out as any)[key] = r.value;
   }
   if (out.title !== undefined && !out.title) return { ok: false, error: 'Title is required' };
+  if (out.paymentInfo) {
+    out.paymentInfo = out.paymentInfo.replace(/\s/g, '');
+    if (!isValidUpiId(out.paymentInfo)) {
+      return { ok: false, error: 'Enter a valid UPI ID, like name@okhdfcbank' };
+    }
+  }
 
   if (input.date !== undefined) {
     const date = typeof input.date === 'string' ? input.date.trim() : '';
@@ -199,6 +217,17 @@ export function validateEntryInput(
       return { ok: false, error: `Payment status must be ${statuses.join(', ')}` };
     }
     out.paymentStatus = status;
+  }
+  // Optional: the payer may give the UPI transaction ID so the organiser can match it.
+  if (input.utr !== undefined && input.utr !== null) {
+    if (typeof input.utr !== 'string') return { ok: false, error: 'Transaction ID must be text' };
+    const utr = input.utr.replace(/[\s-]/g, '').toUpperCase();
+    if (utr && !/^[A-Z0-9]{6,35}$/.test(utr)) {
+      return { ok: false, error: 'Transaction ID should be 6 to 35 letters or digits' };
+    }
+    out.utr = utr || null;
+  } else if (input.utr === null) {
+    out.utr = null;
   }
   return { ok: true, value: out };
 }

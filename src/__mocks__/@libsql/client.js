@@ -126,7 +126,7 @@ class MockClient {
       return;
     }
     if (sql.includes('INTO signup_entries')) {
-      const cols = ['id', 'event_id', 'name', 'phone', 'payment_status', 'edit_key_hash', 'created_at', 'updated_at', 'paid_at', 'source', 'player_id'];
+      const cols = ['id', 'event_id', 'name', 'phone', 'payment_status', 'edit_key_hash', 'created_at', 'updated_at', 'paid_at', 'source', 'player_id', 'utr'];
       const row = Object.fromEntries(cols.map((c, i) => [c, args[i] ?? null]));
       const idx = this.data.signup_entries.findIndex(r => r.id === row.id);
       if (idx >= 0) this.data.signup_entries[idx] = { ...this.data.signup_entries[idx], ...row, created_at: this.data.signup_entries[idx].created_at };

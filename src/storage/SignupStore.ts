@@ -81,6 +81,7 @@ export class SignupStore {
       'ALTER TABLE signup_entries ADD COLUMN paid_at TEXT',
       "ALTER TABLE signup_entries ADD COLUMN source TEXT NOT NULL DEFAULT 'SIGNUP'",
       'ALTER TABLE signup_entries ADD COLUMN player_id TEXT',
+      'ALTER TABLE signup_entries ADD COLUMN utr TEXT',
     ]) {
       try {
         await client.execute(sql);
@@ -134,6 +135,7 @@ export class SignupStore {
         paymentStatus: (SIGNUP_PAYMENT_STATUSES.includes(r.payment_status) ? r.payment_status : 'UNPAID') as SignupPaymentStatus,
         editKeyHash: r.edit_key_hash,
         paidAt: isConfirmedPayment(r.payment_status) ? (r.paid_at || r.created_at) : null,
+        utr: r.utr || null,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       };
@@ -175,17 +177,18 @@ export class SignupStore {
 
   private async saveEntry(e: SignupEntry): Promise<void> {
     await this.db().execute(
-      `INSERT INTO signup_entries (id, event_id, name, phone, payment_status, edit_key_hash, created_at, updated_at, paid_at, source, player_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO signup_entries (id, event_id, name, phone, payment_status, edit_key_hash, created_at, updated_at, paid_at, source, player_id, utr)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          name = excluded.name,
          phone = excluded.phone,
          payment_status = excluded.payment_status,
          updated_at = excluded.updated_at,
          paid_at = excluded.paid_at,
-         player_id = excluded.player_id`,
+         player_id = excluded.player_id,
+         utr = excluded.utr`,
       [e.id, e.eventId, e.name, e.phone, e.paymentStatus, e.editKeyHash, e.createdAt, e.updatedAt, e.paidAt,
-        e.source, e.playerId],
+        e.source, e.playerId, e.utr],
     );
   }
 
@@ -295,6 +298,7 @@ export class SignupStore {
       paymentStatus: input.paymentStatus,
       editKeyHash: hashEditKey(editKey),
       paidAt: isConfirmedPayment(input.paymentStatus) ? now : null,
+      utr: isConfirmedPayment(input.paymentStatus) ? (input.utr ?? null) : null,
       createdAt: now,
       updatedAt: now,
     };
@@ -321,8 +325,10 @@ export class SignupStore {
     const now = nowIso();
     const next: SignupEntry = { ...existing, ...input, updatedAt: now };
     // Switching between Paid and Pay at venue keeps the spot; only becoming confirmed sets the time.
-    if (!isConfirmedPayment(next.paymentStatus)) next.paidAt = null;
-    else if (!isConfirmedPayment(existing.paymentStatus)) next.paidAt = now;
+    if (!isConfirmedPayment(next.paymentStatus)) {
+      next.paidAt = null;
+      next.utr = null; // a transaction ID only means something on a paid entry
+    } else if (!isConfirmedPayment(existing.paymentStatus)) next.paidAt = now;
     if (this.findDuplicate(eventId, next.name, next.phone, entryId)) {
       return { ok: false, error: `${next.name} is already enrolled with this phone number`, status: 409 };
     }
@@ -382,6 +388,7 @@ export class SignupStore {
         // Random, never handed out: nobody can edit this entry from the public page.
         editKeyHash: hashEditKey(crypto.randomBytes(24).toString('base64url')),
         paidAt: null,
+        utr: null,
         createdAt: now,
         updatedAt: now,
       };

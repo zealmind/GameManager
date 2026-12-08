@@ -3114,6 +3114,7 @@ button.koc-spot:not(.is-filled) {
 .signup-waitlist-head { font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--warning); margin-top: 4px; }
 .signup-empty { font-size: 14px; padding: 8px 0 12px; }
 .signup-entry-source { font-size: 12px; color: var(--text-secondary); }
+.signup-entry-utr { font-size: 11px; color: var(--text-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 .signup-remove-spacer { width: 32px; flex-shrink: 0; }
 .signup-pay-PAY_AT_VENUE { background: #dbeafe; color: #1e40af; }
 

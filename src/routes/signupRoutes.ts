@@ -80,6 +80,7 @@ function ownerEntry(e: SignupEntry & { waitlisted: boolean }) {
     phone: e.phone,
     addedByOrganizer: e.source === 'ORGANIZER',
     paymentStatus: e.paymentStatus,
+    utr: e.utr,
     waitlisted: e.waitlisted,
     createdAt: e.createdAt,
     updatedAt: e.updatedAt,
@@ -242,6 +243,8 @@ async function publicView(sheet: SignupSheet, editKeys: Map<string, string>) {
       name: e.name,
       phone: mine ? e.phone : maskPhone(e.phone),
       paymentStatus: e.paymentStatus,
+      // Transaction IDs are between the payer and the organiser.
+      utr: mine ? e.utr : null,
       waitlisted: e.waitlisted,
       addedByOrganizer: e.source === 'ORGANIZER',
       createdAt: e.createdAt,

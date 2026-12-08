@@ -90,6 +90,34 @@ body {
 .su-qr-btn img { display: block; width: 200px; height: 200px; object-fit: contain; }
 .su-pay-info { font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .su-hint { font-size: 12px; color: var(--text-secondary); }
+.su-optional { font-weight: 400; }
+
+/* Amount + UPI */
+.su-amount {
+    display: flex; flex-direction: column; align-items: center; width: 100%;
+    padding: 12px; border-radius: 10px; background: var(--primary-soft);
+}
+.su-amount-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--primary-dark); }
+.su-amount-value { font-size: 32px; font-weight: 800; line-height: 1.2; color: var(--primary-dark); overflow-wrap: anywhere; }
+/* .su-upi-id prefix: must beat .su-btn (width: 100%), which comes later in this file. */
+.su-upi-id .su-copy-btn { flex: 0 0 auto; width: auto; min-height: 28px; padding: 4px 12px; font-size: 13px; border-radius: 6px;
+    background: #fff; color: var(--primary-dark); }
+.su-upi-id {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+    /* Same panel as the amount above it. */
+    padding: 12px; border-radius: 10px; background: var(--primary-soft); text-align: left;
+}
+.su-upi-id .su-legend {
+    font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--primary-dark);
+}
+.su-upi-id strong { color: var(--primary-dark); }
+.su-upi-id > div { flex: 1 1 auto; min-width: 0; }
+.su-upi-id strong { display: block; font-size: 17px; overflow-wrap: break-word; word-break: break-all; }
+.su-upi-id .su-legend { margin-bottom: 0; }
+.su-utr { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
+.su-utr span { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text); }
+.su-paid-form { margin-top: 10px; }
+.su-paid-form .su-hint { margin-top: 4px; }
 
 /* Forms */
 .su-field { margin-bottom: 12px; }

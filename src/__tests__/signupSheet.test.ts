@@ -35,6 +35,23 @@ describe('Signup sheet validation', () => {
     expect(validateSheetInput({ paymentQr: 'data:text/html;base64,AAAA' }).ok).toBe(false);
     expect(validateSheetInput({ paymentQr: PNG_1PX }).ok).toBe(true);
   });
+
+  it('accepts only a valid UPI ID, or nothing', () => {
+    expect(validateSheetInput({ paymentInfo: ' asha.k@okhdfcbank ' })).toEqual({ ok: true, value: { paymentInfo: 'asha.k@okhdfcbank' } });
+    expect(validateSheetInput({ paymentInfo: '9876543210@ybl' }).ok).toBe(true);
+    expect(validateSheetInput({ paymentInfo: '' })).toEqual({ ok: true, value: { paymentInfo: '' } });
+    expect(validateSheetInput({ paymentInfo: 'Pay at the desk' }).ok).toBe(false);
+    expect(validateSheetInput({ paymentInfo: 'asha@gmail.com' }).ok).toBe(false);
+    expect(validateSheetInput({ paymentInfo: '@okaxis' }).ok).toBe(false);
+  });
+
+  it('accepts an optional UPI transaction ID', () => {
+    expect(validateEntryInput({ paymentStatus: 'PAID', utr: ' 4123 4567 8901 ' }, { partial: true }))
+      .toEqual({ ok: true, value: { paymentStatus: 'PAID', utr: '412345678901' } });
+    expect(validateEntryInput({ paymentStatus: 'PAID', utr: '' }, { partial: true }))
+      .toEqual({ ok: true, value: { paymentStatus: 'PAID', utr: null } });
+    expect(validateEntryInput({ utr: 'abc' }, { partial: true }).ok).toBe(false);
+  });
 });
 
 describe('Signup sheet API', () => {
@@ -136,6 +153,32 @@ describe('Signup sheet API', () => {
     expect(ownerView.json.entries[0]).toMatchObject({ name: 'Ben', phone: '9123456789' });
   });
 
+  it('keeps the optional transaction ID between payer and organiser', async () => {
+    const token = await createSheet({ fee: '₹200', paymentInfo: 'club@okicici' });
+
+    // Paid without a transaction ID is fine.
+    const a = await call('POST', `/public/signups/${token}/entries`, { name: 'Asha', phone: '9876543210', paymentStatus: 'PAID' });
+    expect(a.status).toBe(201);
+    expect(a.json.entries[0]).toMatchObject({ paymentStatus: 'PAID', utr: null, waitlisted: false });
+
+    const b = await call('POST', `/public/signups/${token}/entries`, { name: 'Ben', phone: '9123456789' });
+    const bId = b.json.entryId as string;
+    const bKeys = { 'X-Edit-Key': b.json.editKey, 'X-Edit-Keys': `${bId}:${b.json.editKey}` };
+    const paid = await call('PATCH', `/public/signups/${token}/entries/${bId}`, { paymentStatus: 'PAID', utr: '412345678901' }, bKeys);
+    expect(paid.status).toBe(200);
+    expect(paid.json.entries.find((e: any) => e.id === bId)).toMatchObject({ utr: '412345678901', waitlisted: false });
+
+    // Others do not see it; the organiser does.
+    const anon = await call('GET', `/public/signups/${token}`);
+    expect(anon.json.entries.every((e: any) => e.utr === null)).toBe(true);
+    const ownerView = await call('GET', `/events/${eventId}/signup`, undefined, owner());
+    expect(ownerView.json.entries.find((e: any) => e.name === 'Ben')).toMatchObject({ utr: '412345678901' });
+
+    // Going back to unpaid drops it.
+    const unpaid = await call('PATCH', `/public/signups/${token}/entries/${bId}`, { paymentStatus: 'UNPAID' }, bKeys);
+    expect(unpaid.json.entries.find((e: any) => e.id === bId)).toMatchObject({ utr: null });
+  });
+
   it('enrols paid people in payment order and waitlists the unpaid and overflow', async () => {
     const token = await createSheet({ capacity: 2 });
     const enrol = (name: string, phone: string, paymentStatus: string) =>
@@ -199,9 +242,9 @@ describe('Signup sheet API', () => {
   });
 
   it('hides payment details when closed', async () => {
-    const token = await createSheet({ paymentQr: PNG_1PX, paymentInfo: 'UPI: club@bank' });
+    const token = await createSheet({ paymentQr: PNG_1PX, paymentInfo: 'club@bank' });
     const before = await call('GET', `/public/signups/${token}`);
-    expect(before.json.sheet).toMatchObject({ hasPaymentQr: true, paymentInfo: 'UPI: club@bank' });
+    expect(before.json.sheet).toMatchObject({ hasPaymentQr: true, paymentInfo: 'club@bank' });
 
     await call('PUT', `/events/${eventId}/signup`, { open: false }, owner());
     const after = await call('GET', `/public/signups/${token}`);
@@ -209,7 +252,7 @@ describe('Signup sheet API', () => {
 
     // The organiser still sees them, and visitors get them back on reopening.
     const own = await call('GET', `/events/${eventId}/signup`, undefined, owner());
-    expect(own.json.sheet).toMatchObject({ hasPaymentQr: true, paymentInfo: 'UPI: club@bank' });
+    expect(own.json.sheet).toMatchObject({ hasPaymentQr: true, paymentInfo: 'club@bank' });
     await call('PUT', `/events/${eventId}/signup`, { open: true }, owner());
     expect((await call('GET', `/public/signups/${token}`)).json.sheet.hasPaymentQr).toBe(true);
   });
