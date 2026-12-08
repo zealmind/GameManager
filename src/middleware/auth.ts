@@ -54,7 +54,7 @@ export interface AuthUser {
 async function loadUser(id: string) {
   const db = Database.getInstance();
   const result = await db.client.execute(
-    'SELECT id, email, name, provider, avatar_url FROM users WHERE id = ?',
+    'SELECT id, email, name, provider, avatar_url, last_seen_at FROM users WHERE id = ?',
     [id]
   );
   return result.rows.length ? (result.rows[0] as any) : null;
@@ -73,6 +73,9 @@ export async function resolveAuthUser(token: string): Promise<AuthUser | null> {
       const sup = await loadUser(decoded.impersonatorId);
       if (!sup || !isSuperUserEmail(sup.email)) return null;
       impersonator = { id: sup.id, email: sup.email, name: sup.name };
+    } else {
+      // Only the user's own requests count as their activity — not a super user acting as them.
+      Database.getInstance().noteUserActivity(user.id, user.last_seen_at);
     }
 
     return {

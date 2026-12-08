@@ -475,7 +475,11 @@ function renderSuperUserBar(user) {
         <div class="act-as-banner">
             <span>Acting as <strong>${escapeHtml(user.name)}</strong> (signed in as ${escapeHtml(user.impersonator.name)})</span>
             <button class="btn btn-secondary btn-sm" id="exit-act-as-btn">Exit</button>
-        </div>` : '';
+        </div>
+        <details class="act-as-stats" open>
+            <summary>Account statistics</summary>
+            <div id="act-as-stats-body" class="act-as-stats-body">Loading…</div>
+        </details>` : '';
     return `
         <div class="super-user-bar">
             ${banner}
@@ -491,9 +495,68 @@ function renderSuperUserBar(user) {
         </div>`;
 }
 
+function formatAgo(iso) {
+    if (!iso) return '';
+    const mins = Math.round((Date.now() - Date.parse(iso)) / 60000);
+    if (mins < 1) return 'just now';
+    if (mins < 60) return `${mins} min ago`;
+    const hrs = Math.round(mins / 60);
+    if (hrs < 48) return `${hrs} h ago`;
+    return `${Math.round(hrs / 24)} days ago`;
+}
+
+function formatStatDate(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return `${d.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })} (${formatAgo(iso)})`;
+}
+
+const LOGIN_METHOD_LABELS = { password: 'email & password', google: 'Google', github: 'GitHub', register: 'sign-up' };
+const ACTIVITY_STATUS_LABELS = {
+    online: ['Online now', 'online'],
+    recent: ['Active in last 30 min', 'recent'],
+    offline: ['Offline', 'offline'],
+    never: ['No activity recorded', 'offline']
+};
+
+async function loadActAsStats(userId) {
+    const body = document.getElementById('act-as-stats-body');
+    if (!body) return;
+    try {
+        const s = await api(`${API_BASE}/auth/users/${encodeURIComponent(userId)}/stats`, {
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getSuperToken()}` }
+        });
+        const [statusText, statusClass] = ACTIVITY_STATUS_LABELS[s.status] || ACTIVITY_STATUS_LABELS.never;
+        const lastLogin = s.lastLogin
+            ? `${formatStatDate(s.lastLogin.at)} via ${escapeHtml(LOGIN_METHOD_LABELS[s.lastLogin.method] || s.lastLogin.method || 'unknown')}`
+            : '—';
+        const rows = [
+            ['Status', `<span class="activity-dot ${statusClass}"></span>${statusText}`],
+            ['Account created', `${formatStatDate(s.createdAt)} · ${escapeHtml(s.user.provider)}`],
+            ['Last login', lastLogin],
+            ['Last active', formatStatDate(s.lastSeenAt)],
+            ['Logins', `${s.logins.total} total · ${s.logins.last30Days} in last 30 days`],
+            ['Visits', `${s.visits.last7Days} in 7 days · ${s.visits.last30Days} in 30 days · ~${s.visits.perWeek}/week`],
+            ['Active days', `${s.visits.activeDaysLast30} of last 30`],
+            ['Content', `${s.content.events} events (${s.content.activeEvents} active, ${s.content.endedEvents} ended) · ${s.content.players} players`]
+        ];
+        body.innerHTML = `
+            <dl class="act-as-stats-list">
+                ${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}
+            </dl>
+            <div class="act-as-stats-note">${s.trackingSince
+                ? `Login and visit counts since ${escapeHtml(new Date(s.trackingSince).toLocaleDateString())}.`
+                : 'No logins or visits recorded yet.'} Your own browsing while acting as this user is not counted.</div>`;
+    } catch (err) {
+        body.textContent = `Could not load statistics: ${err.message}`;
+    }
+}
+
 async function wireSuperUserBar(user) {
     const exitBtn = document.getElementById('exit-act-as-btn');
     if (exitBtn) exitBtn.addEventListener('click', exitActAs);
+    if (user.impersonator) loadActAsStats(user.id);
     document.getElementById('import-results-btn')?.addEventListener('click', openImportResultsModal);
     const reviewBtn = document.getElementById('leaderboard-review-btn');
     if (reviewBtn) {

@@ -89,4 +89,46 @@ describe('Super user "view as"', () => {
     expect((await call('GET', '/auth/me', token)).status).toBe(401);
     expect((await call('GET', '/events', token)).status).toBe(401);
   });
+
+  describe('account statistics', () => {
+    const flush = () => new Promise(resolve => setTimeout(resolve, 20));
+
+    it('counts logins and visits, but not requests made while acting as the user', async () => {
+      const email = `carol-${Date.now()}@test.local`;
+      const reg = await call('POST', '/auth/register', undefined, { email, password: 'secret1', name: 'Carol' });
+      expect(reg.status).toBe(201);
+      const carolId = reg.json.user.id;
+      // (The test DB mock doesn't keep password hashes, so sign-up stands in for a login here.)
+
+      // Carol's own requests right after login don't start a new visit.
+      await call('GET', '/events', reg.json.token);
+      // A super user acting as Carol is not Carol's activity.
+      await call('GET', '/events', signImpersonationJwt(carolId, superId));
+      await flush();
+
+      const s = await call('GET', `/auth/users/${carolId}/stats`, signJwt(superId));
+      expect(s.status).toBe(200);
+      expect(s.json.user).toMatchObject({ id: carolId, name: 'Carol' });
+      expect(s.json.logins.total).toBe(1);
+      expect(s.json.lastLogin.method).toBe('register');
+      expect(s.json.visits.total).toBe(1);
+      expect(s.json.visits.activeDaysLast30).toBe(1);
+      expect(s.json.trackingSince).toBeTruthy();
+    });
+
+    it('logs a visit when a user returns with an existing session', async () => {
+      await call('GET', '/events', signJwt(bobId));
+      await flush();
+      const s = await call('GET', `/auth/users/${bobId}/stats`, signJwt(superId));
+      expect(s.json.logins.total).toBe(0);
+      expect(s.json.visits.total).toBe(1);
+      expect(s.json.content.events).toBe(1);
+    });
+
+    it('is only available to a super user', async () => {
+      expect((await call('GET', `/auth/users/${aliceId}/stats`, signJwt(aliceId))).status).toBe(403);
+      expect((await call('GET', `/auth/users/${aliceId}/stats`, signImpersonationJwt(aliceId, superId))).status).toBe(403);
+      expect((await call('GET', '/auth/users/nope/stats', signJwt(superId))).status).toBe(404);
+    });
+  });
 });

@@ -7,6 +7,7 @@ class MockClient {
       games: [],
       shared_access: [],
       users: [],
+      user_access_log: [],
       signup_sheets: [],
       signup_entries: [],
     };
@@ -51,6 +52,10 @@ class MockClient {
   }
 
   _delete(sql, args) {
+    if (sql.includes('FROM user_access_log')) {
+      this.data.user_access_log = [];
+      return;
+    }
     if (sql.includes('FROM signup_sheets')) {
       this.data.signup_sheets = args.length ? this.data.signup_sheets.filter(r => r.event_id !== args[0]) : [];
       return;
@@ -107,6 +112,10 @@ class MockClient {
   }
 
   _upsert(sql, args) {
+    if (sql.includes('INTO user_access_log')) {
+      this.data.user_access_log.push({ user_id: args[0], at: args[1], kind: args[2], method: args[3] ?? null });
+      return;
+    }
     if (sql.includes('INTO signup_sheets')) {
       const cols = ['event_id', 'token', 'title', 'event_date', 'event_time', 'format_text', 'details', 'fee',
         'payment_info', 'payment_qr', 'capacity', 'is_open', 'created_at', 'updated_at'];
@@ -219,6 +228,11 @@ class MockClient {
   }
 
   _select(sql, args) {
+    if (sql.includes('FROM user_access_log')) {
+      return this.data.user_access_log
+        .filter(r => r.user_id === args[0])
+        .sort((a, b) => a.at.localeCompare(b.at));
+    }
     if (sql.includes('FROM signup_sheets')) return this.data.signup_sheets;
     if (sql.includes('FROM signup_entries')) return this.data.signup_entries;
     if (sql.includes('FROM players')) return this.data.players;

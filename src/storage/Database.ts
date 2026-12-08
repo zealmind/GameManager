@@ -108,6 +108,7 @@ export class Database {
     await this.migrateAddEventCreatedAt();
     await this.migrateAddKingOfCourts();
     await this.migrateAddEventCity();
+    await this.migrateAddUserActivity();
     await this.load();
     await SignupStore.getInstance().init(this.client);
   }
@@ -126,6 +127,75 @@ export class Database {
         // column already exists
       }
     }
+  }
+
+  /** Login / visit tracking for the super user account statistics. */
+  private async migrateAddUserActivity(): Promise<void> {
+    await this.client.execute(`
+      CREATE TABLE IF NOT EXISTS user_access_log (
+        user_id TEXT NOT NULL,
+        at TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        method TEXT
+      )`);
+    await this.client.execute(
+      'CREATE INDEX IF NOT EXISTS idx_user_access_log_user ON user_access_log (user_id, at)'
+    );
+    try {
+      await this.client.execute('ALTER TABLE users ADD COLUMN last_seen_at TEXT');
+    } catch {
+      // column already exists
+    }
+  }
+
+  /** userId -> epoch ms of the last last_seen_at write, to avoid a DB write per request. */
+  private lastSeenWrites = new Map<string, number>();
+  private static readonly SEEN_WRITE_INTERVAL_MS = 60_000;
+  /** A gap longer than this between requests starts a new "visit". */
+  static readonly VISIT_GAP_MS = 30 * 60_000;
+
+  /** Record a successful sign-in (password, Google, GitHub, registration). */
+  async recordLogin(userId: string, method: string): Promise<void> {
+    const now = new Date();
+    this.lastSeenWrites.set(userId, now.getTime());
+    await this.batch([
+      {
+        sql: 'INSERT INTO user_access_log (user_id, at, kind, method) VALUES (?, ?, ?, ?)',
+        args: [userId, now.toISOString(), 'login', method]
+      },
+      { sql: 'UPDATE users SET last_seen_at = ? WHERE id = ?', args: [now.toISOString(), userId] }
+    ]);
+  }
+
+  /**
+   * Note that the user made an authenticated request. Cheap: writes at most once a minute per user,
+   * and logs a new "visit" when the user returns after VISIT_GAP_MS of inactivity.
+   */
+  noteUserActivity(userId: string, lastSeenAt: string | null | undefined): void {
+    const now = Date.now();
+    const parsed = lastSeenAt ? Date.parse(lastSeenAt) : NaN;
+    const prev = this.lastSeenWrites.get(userId) ?? (Number.isNaN(parsed) ? 0 : parsed);
+    if (now - prev < Database.SEEN_WRITE_INTERVAL_MS) return;
+    this.lastSeenWrites.set(userId, now);
+    const iso = new Date(now).toISOString();
+    const stmts: Array<{ sql: string; args?: any[] }> = [
+      { sql: 'UPDATE users SET last_seen_at = ? WHERE id = ?', args: [iso, userId] }
+    ];
+    if (now - prev >= Database.VISIT_GAP_MS) {
+      stmts.push({
+        sql: 'INSERT INTO user_access_log (user_id, at, kind, method) VALUES (?, ?, ?, ?)',
+        args: [userId, iso, 'visit', null]
+      });
+    }
+    this.batch(stmts).catch(err => console.error('[activity] failed to record', err));
+  }
+
+  async getUserAccessLog(userId: string): Promise<Array<{ at: string; kind: string; method: string | null }>> {
+    const result = await this.client.execute(
+      'SELECT at, kind, method FROM user_access_log WHERE user_id = ? ORDER BY at',
+      [userId]
+    );
+    return result.rows.map((r: any) => ({ at: r.at, kind: r.kind, method: r.method ?? null }));
   }
 
   /** City where the event was played (leaderboard filter). */
@@ -1058,7 +1128,9 @@ export class Database {
     this.players.clear();
     this.events.clear();
     this.eventRegistrations.clear();
+    this.lastSeenWrites.clear();
     await this.batch([
+      { sql: 'DELETE FROM user_access_log' },
       { sql: 'DELETE FROM shared_access' },
       { sql: 'DELETE FROM games' },
       { sql: 'DELETE FROM registrations' },

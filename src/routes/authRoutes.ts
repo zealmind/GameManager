@@ -45,6 +45,26 @@ function getClientIp(req: { ip?: string; connection?: { remoteAddress?: string }
   return req.ip || req.connection?.remoteAddress || 'unknown';
 }
 
+/** Record a sign-in for account statistics. Never blocks login on failure. */
+async function logLogin(userId: string, method: string, _req: unknown) {
+  try {
+    await db.recordLogin(userId, method);
+  } catch (err) {
+    console.error('[auth] failed to record login', err);
+  }
+}
+
+/** SQLite datetime('now') -> ISO 8601 UTC. Passes ISO strings through. */
+function toIso(value: unknown): string | null {
+  if (!value) return null;
+  const s = String(value);
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return s.replace(' ', 'T') + 'Z';
+  return s;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const ONLINE_WINDOW_MS = 5 * 60 * 1000;
+
 // POST /auth/register - Local email/password registration
 router.post('/register', async (req, res) => {
   try {
@@ -69,6 +89,7 @@ router.post('/register', async (req, res) => {
       [id, email, name, passwordHash, 'local']
     );
 
+    await logLogin(id, 'register', req);
     const token = signJwt(id);
     res.status(201).json({ token, user: { id, email, name, provider: 'local' } });
   } catch (err) {
@@ -102,6 +123,7 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
+    await logLogin(user.id, 'password', req);
     const token = signJwt(user.id);
     res.json({ token, user: { id: user.id, email: user.email, name: user.name, provider: user.provider } });
   } catch (err) {
@@ -134,6 +156,65 @@ router.get('/users', authenticate, requireSuperUser, async (_req, res) => {
     });
   } catch (err) {
     console.error('List users error', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// GET /auth/users/:id/stats - Super user: account statistics for one user
+router.get('/users/:id/stats', authenticate, requireSuperUser, async (req, res) => {
+  try {
+    const result = await db.client.execute(
+      'SELECT id, email, name, provider, created_at, last_seen_at FROM users WHERE id = ?',
+      [String(req.params.id)]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    const u = result.rows[0] as any;
+    const now = Date.now();
+    const log = await db.getUserAccessLog(u.id);
+    const logins = log.filter(l => l.kind === 'login');
+    const since = (ms: number) => log.filter(l => now - Date.parse(l.at) <= ms);
+    const activeDays30 = new Set(since(30 * DAY_MS).map(l => l.at.slice(0, 10))).size;
+
+    const createdAt = toIso(u.created_at);
+    const lastSeenAt = toIso(u.last_seen_at);
+    const lastSeenMs = lastSeenAt ? Date.parse(lastSeenAt) : NaN;
+    let status: 'online' | 'recent' | 'offline' | 'never' = 'never';
+    if (!Number.isNaN(lastSeenMs)) {
+      const idle = now - lastSeenMs;
+      status = idle <= ONLINE_WINDOW_MS ? 'online' : idle <= Database.VISIT_GAP_MS ? 'recent' : 'offline';
+    }
+
+    const trackingSince = log.length ? log[0].at : null;
+    const weeksTracked = trackingSince ? Math.max(1, (now - Date.parse(trackingSince)) / (7 * DAY_MS)) : 0;
+    const lastLogin = logins.length ? logins[logins.length - 1] : null;
+
+    const events = db.getEventsByOwner(u.id);
+    res.json({
+      user: { id: u.id, name: u.name, email: u.email, provider: u.provider },
+      createdAt,
+      lastSeenAt,
+      status,
+      lastLogin: lastLogin ? { at: lastLogin.at, method: lastLogin.method } : null,
+      logins: { total: logins.length, last30Days: logins.filter(l => now - Date.parse(l.at) <= 30 * DAY_MS).length },
+      visits: {
+        total: log.length,
+        last7Days: since(7 * DAY_MS).length,
+        last30Days: since(30 * DAY_MS).length,
+        activeDaysLast30: activeDays30,
+        perWeek: weeksTracked ? Math.round((log.length / weeksTracked) * 10) / 10 : 0
+      },
+      trackingSince,
+      content: {
+        events: events.length,
+        activeEvents: events.filter(e => e.isStarted() && !e.isEnded()).length,
+        endedEvents: events.filter(e => e.isEnded()).length,
+        players: db.getPlayersByOwner(u.id).length
+      }
+    });
+  } catch (err) {
+    console.error('User stats error', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -236,6 +317,7 @@ router.get('/github/callback', async (req, res) => {
       );
     }
 
+    await logLogin(userId, 'github', req);
     const token = signJwt(userId);
     res.redirect(buildPostAuthRedirect(stored.redirect, token));
   } catch (err) {
@@ -308,6 +390,7 @@ router.get('/google/callback', async (req, res) => {
       );
     }
 
+    await logLogin(userId, 'google', req);
     const token = signJwt(userId);
     res.redirect(buildPostAuthRedirect(stored.redirect, token));
   } catch (err) {
