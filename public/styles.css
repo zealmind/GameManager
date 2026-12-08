@@ -3078,6 +3078,19 @@ button.koc-spot:not(.is-filled) {
 .signup-modal .form-group textarea:focus { outline: none; border-color: var(--primary); }
 .signup-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .signup-form-row .form-group input { min-width: 0; }
+.signup-form-row-wide { grid-template-columns: 3fr 2fr; }
+/* Date + start + end on one line; the date needs a little more room for its picker icon. */
+.signup-form-row-when { grid-template-columns: 1.4fr 1fr 1fr; }
+.signup-form-row-when input { width: 100%; }
+@media (max-width: 400px) {
+    /* Very narrow phones: date on its own line, the two times under it. */
+    .signup-form-row-when { grid-template-columns: 1fr 1fr; }
+    .signup-when-date { grid-column: 1 / -1; }
+}
+/* Label on the left, a small action on the right (e.g. Details + Suggest details). */
+.signup-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.signup-label-row label { margin-bottom: 0; }
+.signup-spell-hint { font-size: 12px; margin-top: 4px; }
 .signup-qr-edit { display: flex; align-items: center; gap: 12px; }
 .signup-qr-thumb { width: 88px; height: 88px; object-fit: contain; border: 1px solid var(--border); border-radius: 8px; background: #fff; flex-shrink: 0; }
 .signup-qr-empty { display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--text-secondary); }

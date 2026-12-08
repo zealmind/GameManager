@@ -41,7 +41,11 @@ function publicSheet(sheet: SignupSheet, event: Event | undefined) {
     title: sheet.title,
     date: sheet.date,
     time: sheet.time,
-    format: sheet.format,
+    endTime: sheet.endTime,
+    venue: sheet.venue,
+    city: sheet.city,
+    // Always the event's current format; the stored copy only covers a deleted event.
+    format: (event && FORMAT_LABELS[event.format]) || sheet.format,
     details: sheet.details,
     fee: sheet.fee,
     paymentInfo: open ? sheet.paymentInfo : '',
@@ -143,6 +147,7 @@ router.put('/:eventId/signup', ...guards, ownerAction(async (event, req, res) =>
   await store.upsertSheet(event.id, parsed.value, {
     title: event.name,
     format: FORMAT_LABELS[event.format] || '',
+    city: event.city || '',
   });
   res.json(await ownerView(event));
 }));

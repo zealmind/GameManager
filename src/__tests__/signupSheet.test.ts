@@ -36,6 +36,15 @@ describe('Signup sheet validation', () => {
     expect(validateSheetInput({ paymentQr: PNG_1PX }).ok).toBe(true);
   });
 
+  it('validates end time, venue and city', () => {
+    expect(validateSheetInput({ time: '18:30', endTime: '20:30', venue: ' Smash  Arena ', city: 'Bengaluru' })).toEqual({
+      ok: true, value: { time: '18:30', endTime: '20:30', venue: 'Smash Arena', city: 'Bengaluru' },
+    });
+    expect(validateSheetInput({ time: '18:30', endTime: '18:00' }).ok).toBe(false);
+    expect(validateSheetInput({ endTime: '24:10' }).ok).toBe(false);
+    expect(validateSheetInput({ city: 'x'.repeat(61) }).ok).toBe(false);
+  });
+
   it('accepts only a valid UPI ID, or nothing', () => {
     expect(validateSheetInput({ paymentInfo: ' asha.k@okhdfcbank ' })).toEqual({ ok: true, value: { paymentInfo: 'asha.k@okhdfcbank' } });
     expect(validateSheetInput({ paymentInfo: '9876543210@ybl' }).ok).toBe(true);
@@ -111,7 +120,14 @@ describe('Signup sheet API', () => {
     expect(r.status).toBe(200);
     expect(r.json.sheet).toMatchObject({
       title: 'Saturday Social', format: 'Rotating Doubles', fee: '₹200', hasPaymentQr: true, open: true,
+      endTime: '', venue: '', city: '',
     });
+    // Format always comes from the event; a value sent with the sheet is ignored.
+    const saved = await call('PUT', `/events/${eventId}/signup`,
+      { time: '18:30', endTime: '20:30', venue: 'Smash Arena', city: 'Pune', format: 'Something else' }, owner());
+    expect(saved.json.sheet.format).toBe('Rotating Doubles');
+    const pub = await call('GET', `/public/signups/${saved.json.sheet.token}`);
+    expect(pub.json.sheet).toMatchObject({ time: '18:30', endTime: '20:30', venue: 'Smash Arena', city: 'Pune' });
     const qr = await call('GET', `/public/signups/${r.json.sheet.token}/qr`);
     expect(qr.status).toBe(200);
     expect(qr.res.headers.get('content-type')).toBe('image/png');

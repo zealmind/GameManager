@@ -19,7 +19,8 @@ export function isConfirmedPayment(status: SignupPaymentStatus): boolean {
 
 export const SIGNUP_LIMITS = {
   title: 120,
-  format: 120,
+  venue: 120,
+  city: 60,
   details: 2000,
   fee: 60,
   paymentInfo: 300,
@@ -36,8 +37,15 @@ export interface SignupSheet {
   title: string;
   /** YYYY-MM-DD, or '' when not set. */
   date: string;
-  /** HH:MM (24h), or '' when not set. */
+  /** Start, HH:MM (24h), or '' when not set. */
   time: string;
+  /** End, HH:MM (24h), or '' when not set. */
+  endTime: string;
+  /** Where it is played, e.g. "Smash Arena, Court 2". */
+  venue: string;
+  /** Starts as the event's city. */
+  city: string;
+  /** Set from the event when the sheet is created; pages show the event's live format. */
   format: string;
   details: string;
   fee: string;
@@ -77,7 +85,7 @@ export interface SignupEntry {
 }
 
 export type SheetInput = Partial<Pick<SignupSheet,
-  'title' | 'date' | 'time' | 'format' | 'details' | 'fee' | 'paymentInfo' | 'paymentQr' | 'capacity' | 'open'>>;
+  'title' | 'date' | 'time' | 'endTime' | 'venue' | 'city' | 'details' | 'fee' | 'paymentInfo' | 'paymentQr' | 'capacity' | 'open'>>;
 
 export type EntryInput = Partial<Pick<SignupEntry, 'name' | 'phone' | 'paymentStatus' | 'utr'>>;
 
@@ -122,7 +130,8 @@ export function validateSheetInput(input: any): Result<SheetInput> {
 
   const textFields: Array<[keyof SheetInput, number, string, boolean]> = [
     ['title', SIGNUP_LIMITS.title, 'Title', false],
-    ['format', SIGNUP_LIMITS.format, 'Format', false],
+    ['venue', SIGNUP_LIMITS.venue, 'Venue', false],
+    ['city', SIGNUP_LIMITS.city, 'City', false],
     ['details', SIGNUP_LIMITS.details, 'Details', true],
     ['fee', SIGNUP_LIMITS.fee, 'Fee', false],
     ['paymentInfo', SIGNUP_LIMITS.paymentInfo, 'UPI ID', false],
@@ -148,12 +157,17 @@ export function validateSheetInput(input: any): Result<SheetInput> {
     }
     out.date = date;
   }
-  if (input.time !== undefined) {
-    const time = typeof input.time === 'string' ? input.time.trim() : '';
+  for (const [key, label] of [['time', 'Start time'], ['endTime', 'End time']] as const) {
+    if (input[key] === undefined) continue;
+    const time = typeof input[key] === 'string' ? input[key].trim() : '';
     if (time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
-      return { ok: false, error: 'Time must be HH:MM' };
+      return { ok: false, error: `${label} must be HH:MM` };
     }
-    out.time = time;
+    out[key] = time;
+  }
+  // Zero-padded HH:MM compares correctly as text.
+  if (out.time && out.endTime && out.endTime <= out.time) {
+    return { ok: false, error: 'End time must be after the start time' };
   }
   if (input.capacity !== undefined) {
     if (input.capacity === null || input.capacity === '') {

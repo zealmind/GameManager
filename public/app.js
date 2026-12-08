@@ -6371,6 +6371,33 @@ function autoGrowTextarea(el) {
     fit();
 }
 
+/**
+ * A ready-to-edit Details write-up from the event's own settings. Date, time, venue and fee
+ * already show at the top of the signup page, so this covers how the event works instead.
+ */
+function buildSuggestedDetails(event, { fee, capacity }) {
+    const games = Number(event.totalGamesToPlay) || 0;
+    const courts = Number(event.courts) || 0;
+    const lines = [];
+    if (isKocEvent(event)) {
+        lines.push('👑 King of the Courts: win to move up a court, lose to move down. '
+            + 'Every win on the top court earns a crown point, and whoever has the most crowns at the end is King of the Courts!');
+    } else if (isFixedPartnerEvent(event)) {
+        lines.push(`🤝 Fixed partners: sign up with your partner and play together all session.${games ? ` Each team plays ${games} games.` : ''}`);
+    } else if (isSinglesEvent(event)) {
+        lines.push(`🏓 Singles round robin: one-on-one games against different opponents.${games ? ` Everyone plays ${games} games.` : ''}`);
+    } else {
+        lines.push(`🔄 Rotating doubles: partners change every game, so you play with and against everyone.${games ? ` Everyone plays ${games} games.` : ''}`);
+    }
+    const setup = [courts ? `${courts} court${courts === 1 ? '' : 's'}` : '', capacity ? `${capacity} spots` : ''].filter(Boolean);
+    if (setup.length) lines.push(`🏟️ ${setup.join(' · ')}`);
+    lines.push('⏰ Please arrive 10 minutes early to warm up.');
+    lines.push('🎒 Bring your paddle, water and court shoes.');
+    if (fee) lines.push('✅ Your spot is confirmed once you have paid.');
+    lines.push('🎉 All levels welcome. See you on court!');
+    return lines.join('\n');
+}
+
 /** Same rule as the server: name@handle, handle without a dot (so not an email). */
 const UPI_ID_RE = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}$/;
 
@@ -6458,24 +6485,36 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
 
     function renderForm() {
         const sheet = data.sheet || {
-            title: event.name, date: '', time: '', format: getEventFormatLabel(event) === 'Rotating' ? 'Rotating Doubles' : getEventFormatLabel(event),
+            title: event.name, date: '', time: '', endTime: '', venue: '', city: event.city || '',
             details: '', fee: '', paymentInfo: '', hasPaymentQr: false, capacity: null, openSetting: true,
         };
         const qrPreview = pendingQr === undefined ? (sheet.hasPaymentQr ? signupQrUrl(sheet) : '') : (pendingQr || '');
         body.innerHTML = `
             <form id="signup-sheet-form" novalidate>
                 <div class="form-group"><label for="su-title">Event title</label>
-                    <input id="su-title" name="title" maxlength="120" required value="${escapeHtml(sheet.title)}"></div>
-                <div class="signup-form-row">
-                    <div class="form-group"><label for="su-date">Date</label>
+                    <input id="su-title" name="title" maxlength="120" required spellcheck="true" value="${escapeHtml(sheet.title)}"></div>
+                <div class="signup-form-row signup-form-row-when">
+                    <div class="form-group signup-when-date"><label for="su-date">Date</label>
                         <input id="su-date" name="date" type="date" value="${escapeHtml(sheet.date)}"></div>
-                    <div class="form-group"><label for="su-time">Time</label>
+                    <div class="form-group"><label for="su-time">Start time</label>
                         <input id="su-time" name="time" type="time" value="${escapeHtml(sheet.time)}"></div>
+                    <div class="form-group"><label for="su-endtime">End time</label>
+                        <input id="su-endtime" name="endTime" type="time" value="${escapeHtml(sheet.endTime || '')}"></div>
                 </div>
-                <div class="form-group"><label for="su-format">Format</label>
-                    <input id="su-format" name="format" maxlength="120" value="${escapeHtml(sheet.format)}" placeholder="e.g. Rotating Doubles, 3 courts"></div>
-                <div class="form-group"><label for="su-details">Details <span class="text-muted">(optional)</span></label>
-                    <textarea id="su-details" name="details" rows="3" maxlength="2000" placeholder="Venue, level, what to bring…">${escapeHtml(sheet.details)}</textarea></div>
+                <div class="signup-form-row signup-form-row-wide">
+                    <div class="form-group"><label for="su-venue">Venue <span class="text-muted">(optional)</span></label>
+                        <input id="su-venue" name="venue" maxlength="120" spellcheck="true" value="${escapeHtml(sheet.venue || '')}" placeholder="e.g. Smash Arena, Courts 1–3"></div>
+                    <div class="form-group"><label for="su-city">City</label>
+                        <input id="su-city" name="city" maxlength="60" spellcheck="true" value="${escapeHtml(sheet.city || '')}" placeholder="e.g. Bengaluru"></div>
+                </div>
+                <div class="form-group">
+                    <div class="signup-label-row">
+                        <label for="su-details">Details <span class="text-muted">(optional)</span></label>
+                        <button type="button" class="btn btn-secondary btn-sm" id="su-suggest">✨ Suggest details</button>
+                    </div>
+                    <textarea id="su-details" name="details" rows="3" maxlength="2000" spellcheck="true" lang="en"
+                        placeholder="Level, what to bring, how the format works…">${escapeHtml(sheet.details)}</textarea>
+                    <p class="text-muted signup-spell-hint">Typos are underlined; right-click or tap one for fixes</p></div>
                 <div class="signup-form-row">
                     <div class="form-group"><label for="su-fee">Fee <span class="text-muted">(optional)</span></label>
                         <input id="su-fee" name="fee" maxlength="60" value="${escapeHtml(sheet.fee)}" placeholder="e.g. ₹200"></div>
@@ -6506,7 +6545,21 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                 ${data.sheet ? '<button type="button" class="signup-delete-link" id="su-delete">Delete signup sheet</button>' : ''}
             </form>`;
 
-        autoGrowTextarea(body.querySelector('#su-details'));
+        const detailsEl = body.querySelector('#su-details');
+        autoGrowTextarea(detailsEl);
+        body.querySelector('#su-suggest').addEventListener('click', () => {
+            const form = body.querySelector('#signup-sheet-form');
+            const fd = new FormData(form);
+            const suggestion = buildSuggestedDetails(event, {
+                fee: String(fd.get('fee') || '').trim(),
+                capacity: String(fd.get('capacity') || '').trim(),
+            });
+            if (detailsEl.value.trim() && detailsEl.value.trim() !== suggestion
+                && !confirm('Replace the current details with a suggested write-up?')) return;
+            detailsEl.value = suggestion.slice(0, 2000);
+            detailsEl.dispatchEvent(new Event('input'));
+            detailsEl.focus();
+        });
 
         body.querySelector('#su-qr-file').addEventListener('change', async (e) => {
             const file = e.target.files && e.target.files[0];
@@ -6544,7 +6597,9 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                 title: String(fd.get('title') || '').trim(),
                 date: fd.get('date') || '',
                 time: fd.get('time') || '',
-                format: fd.get('format') || '',
+                endTime: fd.get('endTime') || '',
+                venue: String(fd.get('venue') || '').trim(),
+                city: String(fd.get('city') || '').trim(),
                 details: fd.get('details') || '',
                 fee: fd.get('fee') || '',
                 capacity: fd.get('capacity') === '' ? null : Number(fd.get('capacity')),
@@ -6555,6 +6610,12 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
             if (!payload.title) {
                 errorEl.textContent = 'Event title is required';
                 errorEl.classList.remove('hidden');
+                return;
+            }
+            if (payload.time && payload.endTime && payload.endTime <= payload.time) {
+                errorEl.textContent = 'End time must be after the start time';
+                errorEl.classList.remove('hidden');
+                body.querySelector('#su-endtime')?.focus();
                 return;
             }
             if (payload.paymentInfo && !UPI_ID_RE.test(payload.paymentInfo)) {
@@ -6601,8 +6662,10 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
         const counts = { PAID: 0, PAY_AT_VENUE: 0, UNPAID: 0 };
         entries.forEach(e => { counts[e.paymentStatus] = (counts[e.paymentStatus] || 0) + 1; });
         const toImport = confirmed.filter(e => !e.inEvent).length;
+        const clock = (hm) => new Date(`2000-01-01T${hm}`).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
         const when = [sheet.date && new Date(`${sheet.date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }),
-            sheet.time && new Date(`2000-01-01T${sheet.time}`).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })]
+            sheet.time && (sheet.endTime ? `${clock(sheet.time)}–${clock(sheet.endTime)}` : clock(sheet.time)),
+            [sheet.venue, sheet.city].filter(Boolean).join(', ')]
             .filter(Boolean).join(' · ');
 
         const row = (e, n) => `

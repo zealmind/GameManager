@@ -74,6 +74,7 @@ body {
 .su-fact { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; }
 .su-fact svg { flex-shrink: 0; color: var(--primary); margin-top: 1px; }
 .su-fact strong { font-weight: 600; }
+.su-map-link { color: var(--text); text-decoration: underline; text-decoration-color: var(--primary-soft); text-underline-offset: 3px; overflow-wrap: anywhere; }
 .su-details {
     margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
     font-size: 14px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere;

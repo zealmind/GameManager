@@ -82,6 +82,9 @@ export class SignupStore {
       "ALTER TABLE signup_entries ADD COLUMN source TEXT NOT NULL DEFAULT 'SIGNUP'",
       'ALTER TABLE signup_entries ADD COLUMN player_id TEXT',
       'ALTER TABLE signup_entries ADD COLUMN utr TEXT',
+      'ALTER TABLE signup_sheets ADD COLUMN end_time TEXT',
+      'ALTER TABLE signup_sheets ADD COLUMN venue TEXT',
+      'ALTER TABLE signup_sheets ADD COLUMN city TEXT',
     ]) {
       try {
         await client.execute(sql);
@@ -109,6 +112,9 @@ export class SignupStore {
         title: r.title,
         date: r.event_date || '',
         time: r.event_time || '',
+        endTime: r.end_time || '',
+        venue: r.venue || '',
+        city: r.city || '',
         format: r.format_text || '',
         details: r.details || '',
         fee: r.fee || '',
@@ -155,8 +161,8 @@ export class SignupStore {
   private async saveSheet(s: SignupSheet): Promise<void> {
     await this.db().execute(
       `INSERT INTO signup_sheets (event_id, token, title, event_date, event_time, format_text, details, fee,
-         payment_info, payment_qr, capacity, is_open, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         payment_info, payment_qr, capacity, is_open, created_at, updated_at, end_time, venue, city)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(event_id) DO UPDATE SET
          token = excluded.token,
          title = excluded.title,
@@ -169,9 +175,12 @@ export class SignupStore {
          payment_qr = excluded.payment_qr,
          capacity = excluded.capacity,
          is_open = excluded.is_open,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at,
+         end_time = excluded.end_time,
+         venue = excluded.venue,
+         city = excluded.city`,
       [s.eventId, s.token, s.title, s.date, s.time, s.format, s.details, s.fee,
-        s.paymentInfo, s.paymentQr, s.capacity, s.open ? 1 : 0, s.createdAt, s.updatedAt],
+        s.paymentInfo, s.paymentQr, s.capacity, s.open ? 1 : 0, s.createdAt, s.updatedAt, s.endTime, s.venue, s.city],
     );
   }
 
@@ -204,7 +213,7 @@ export class SignupStore {
   }
 
   /** Create the event's sheet, or update the given fields of the existing one. */
-  async upsertSheet(eventId: string, input: SheetInput, defaults: { title: string; format: string }): Promise<SignupSheet> {
+  async upsertSheet(eventId: string, input: SheetInput, defaults: { title: string; format: string; city: string }): Promise<SignupSheet> {
     const existing = this.sheets.get(eventId);
     const now = nowIso();
     const sheet: SignupSheet = existing
@@ -215,6 +224,9 @@ export class SignupStore {
         title: defaults.title,
         date: '',
         time: '',
+        endTime: '',
+        venue: '',
+        city: defaults.city,
         format: defaults.format,
         details: '',
         fee: '',
@@ -364,6 +376,10 @@ export class SignupStore {
       }
     }
 
+    // Players added in one pass get timestamps 1 ms apart, so they keep the event page's
+    // order instead of tying and being sorted by their random ids.
+    const base = Date.now();
+    let added = 0;
     for (const p of players) {
       const byId = entries.find(e => e.playerId === p.id && map.has(e.id));
       if (byId) {
@@ -376,7 +392,7 @@ export class SignupStore {
       }
       const key = p.name.trim().toLowerCase();
       if (entries.some(e => map.has(e.id) && e.name.toLowerCase() === key)) continue;
-      const now = nowIso();
+      const now = new Date(base + added++).toISOString();
       const entry: SignupEntry = {
         id: crypto.randomUUID(),
         eventId,
