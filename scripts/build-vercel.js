@@ -4,6 +4,11 @@ const path = require('path');
 const publicDir = path.join(__dirname, '..', 'public');
 const outputDir = path.join(__dirname, '..', '.vercel', 'output', 'static');
 const apiBase = (process.env.API_BASE_URL || '').replace(/\/$/, '');
+// Absolute site URL for link-preview images (crawlers need full URLs). SITE_URL wins, e.g. a
+// custom domain; else Vercel's production domain; else the current Vercel address.
+const siteUrl = (process.env.SITE_URL
+  || (process.env.VERCEL_PROJECT_PRODUCTION_URL && `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`)
+  || 'https://gamemanager-frontend.vercel.app').replace(/\/$/, '');
 
 if (!apiBase) {
   console.error('API_BASE_URL is required for the Vercel frontend build');
@@ -22,6 +27,7 @@ function processHtml(file) {
 
   // Replace only the config value — avoid fragile multiline/CRLF matching
   content = content.replace(/"apiBase": "API_BASE_PLACEHOLDER"/, `"apiBase": "${apiBase}"`);
+  content = content.replace(/SITE_URL_PLACEHOLDER/g, siteUrl);
 
   const outFile = path.join(outputDir, path.basename(file));
   fs.writeFileSync(outFile, content);
@@ -49,4 +55,4 @@ for (const file of files) {
   }
 }
 
-console.log(`Built frontend for Vercel with apiBase=${apiBase}`);
+console.log(`Built frontend for Vercel with apiBase=${apiBase}, siteUrl=${siteUrl}`);
