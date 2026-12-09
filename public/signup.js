@@ -32,8 +32,24 @@
     function readLastMe() {
         try { return JSON.parse(localStorage.getItem(LAST_ME_STORAGE) || 'null'); } catch { return null; }
     }
-    function writeLastMe(name, phone) {
-        try { localStorage.setItem(LAST_ME_STORAGE, JSON.stringify({ name, phone })); } catch {}
+    function writeLastMe(name, phone, duprId) {
+        const prev = readLastMe() || {};
+        // Keep a DUPR ID from an earlier DUPR game when this sheet didn't ask for one.
+        try { localStorage.setItem(LAST_ME_STORAGE, JSON.stringify({ name, phone, duprId: duprId || prev.duprId || '' })); } catch {}
+    }
+
+    /** Sign-in token saved by the player page (shared with the main app on this site). */
+    function getAuthToken() {
+        try { return localStorage.getItem('gm_token') || ''; } catch { return ''; }
+    }
+
+    const GOOGLE_ICON = '<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>';
+
+    /** Player page link that comes back to this signup sheet afterwards. */
+    function playerPageUrl() {
+        const next = `player.html?next=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`;
+        // A DUPR game: the player page asks for the DUPR ID up front.
+        return state && state.sheet && state.sheet.duprRequired ? `${next}&dupr=1` : next;
     }
 
     // ---------- api ----------
@@ -42,6 +58,9 @@
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         const headers = { 'Content-Type': 'application/json' };
+        // Signed in on the player page: lets them enrol with their profile and manage it anywhere.
+        const authToken = getAuthToken();
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
         const keys = readKeys();
         if (keys.length) headers['X-Edit-Keys'] = keys.map(k => `${k.id}:${k.key}`).join(',');
         if (editKey) headers['X-Edit-Key'] = editKey;
@@ -111,6 +130,20 @@
         </div>`;
     }
 
+    function duprField(id, value) {
+        return `<div class="su-field">
+            <label for="${id}">DUPR ID</label>
+            <input id="${id}" name="duprId" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" required
+                value="${esc(value || '')}" placeholder="e.g. 9XQ4LK">
+            <p class="su-hint">This is a DUPR game: results are reported to DUPR. Find your ID in the DUPR app under your profile.</p>
+        </div>`;
+    }
+
+    const DUPR_ID_RE = /^[A-Z0-9]{4,20}$/;
+    function cleanDuprId(raw) {
+        return String(raw || '').replace(/\s/g, '').toUpperCase();
+    }
+
     function toast(msg) {
         const el = document.createElement('div');
         el.className = 'su-toast';
@@ -143,7 +176,11 @@
             const maps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`;
             facts.push(`<div class="su-fact">${ICONS.pin}<a class="su-map-link" href="${esc(maps)}" target="_blank" rel="noopener">${esc(place)}</a></div>`);
         }
-        if (sheet.format) facts.push(`<div class="su-fact">${ICONS.format}<span>${esc(sheet.format)}</span></div>`);
+        if (sheet.format) {
+            facts.push(`<div class="su-fact">${ICONS.format}<span>${esc(sheet.format)}${sheet.duprRequired ? ' · <strong>DUPR game</strong>' : ''}</span></div>`);
+        } else if (sheet.duprRequired) {
+            facts.push(`<div class="su-fact">${ICONS.format}<strong>DUPR game</strong></div>`);
+        }
         if (sheet.fee) facts.push(`<div class="su-fact">${ICONS.fee}<span>${esc(sheet.fee)}</span></div>`);
         return `<section class="su-card su-hero">
             <h1>${esc(sheet.title)}</h1>
@@ -176,16 +213,73 @@
         </section>`;
     }
 
-    function renderEnrolForm(sheet) {
+    function hasProfile() {
+        return !!(state.me && state.me.signedIn && state.me.profile);
+    }
+
+    /** The signed-in player's own enrolment: its DUPR ID is edited on the profile page. */
+    function isProfileEntry(e) {
+        return !!(state.me && state.me.enrolledEntryId === e.id);
+    }
+
+    /** One-tap enrol for signed-in players, or the invitation to set up a profile. */
+    function renderMeCard(sheet) {
         if (!sheet.open) return '';
+        const me = state.me || { signedIn: false };
+        if (!me.signedIn) {
+            return `<section class="su-card su-me">
+                <h2>Enrol in one tap</h2>
+                <p class="su-me-line">Set up a player profile once with Google, and you won't need to type your name and phone again.</p>
+                <a class="su-btn su-google-btn" href="${esc(playerPageUrl())}">${GOOGLE_ICON}<span>Sign in with Google</span></a>
+            </section>`;
+        }
+        if (!me.profile) {
+            return `<section class="su-card su-me">
+                <h2>Finish your player profile</h2>
+                <p class="su-me-line">Signed in as ${esc(me.email)}. ${sheet.duprRequired
+                    ? 'Add your name and DUPR ID (needed for this DUPR game) to enrol in one tap.'
+                    : 'Add your name (phone and DUPR ID are optional) to enrol in one tap.'}</p>
+                <a class="su-btn" href="${esc(playerPageUrl())}">Set up profile</a>
+            </section>`;
+        }
+        if (me.enrolledEntryId) return ''; // shown under Your enrolment
+        if (sheet.duprRequired && !me.profile.duprId) {
+            return `<section class="su-card su-me">
+                <h2>Add your DUPR ID to enrol</h2>
+                <p class="su-me-line">This is a DUPR game, so every player needs a DUPR ID. Add yours to your profile, then come back and tap Enrol me.</p>
+                <a class="su-btn" href="${esc(playerPageUrl())}">Add DUPR ID</a>
+            </section>`;
+        }
+        const full = sheet.capacity && state.entries.filter(e => !e.waitlisted).length >= sheet.capacity;
+        return `<section class="su-card su-me">
+            <h2>Enrol as ${esc(me.profile.name)}</h2>
+            <p class="su-me-line">${esc([me.profile.phone, me.profile.duprId && `DUPR ${me.profile.duprId}`].filter(Boolean).join(' · ') || me.email)}
+                · <a href="${esc(playerPageUrl())}">Edit profile</a></p>
+            ${full ? '<div class="su-banner">All spots are taken — you will join the waitlist.</div>' : ''}
+            <form id="su-me-form" novalidate>
+                <div class="su-field">
+                    <span class="su-legend">Payment</span>
+                    ${paymentChoices('su-mpay', 'UNPAID')}
+                </div>
+                <div id="su-mutr-wrap" hidden>${utrField('su-mutr', '')}</div>
+                <div class="su-error" id="su-me-error" hidden></div>
+                <button type="submit" class="su-btn">Enrol me</button>
+            </form>
+        </section>`;
+    }
+
+    function renderEnrolForm(sheet) {
+        // Signed-in players enrol only themselves, with "Enrol me".
+        if (!sheet.open || hasProfile()) return '';
         const mineCount = state.entries.filter(e => e.mine).length;
         const last = mineCount === 0 ? readLastMe() : null;
         const full = sheet.capacity && state.entries.filter(e => !e.waitlisted).length >= sheet.capacity;
         const spotsNote = full
             ? 'All spots are taken — new enrolments join the waitlist.'
             : 'Your spot is confirmed once you have paid. Until then you are on the waitlist.';
+        const title = mineCount ? 'Enrol someone else' : 'Or enrol as a guest';
         return `<section class="su-card" id="su-enrol">
-            <h2>${mineCount ? 'Enrol someone else' : 'Enrol'}</h2>
+            <h2>${title}</h2>
             ${full ? `<div class="su-banner">${spotsNote}</div>` : ''}
             <form id="su-form" novalidate>
                 <div class="su-field">
@@ -196,6 +290,7 @@
                     <label for="su-phone">Phone number</label>
                     <input id="su-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required value="${esc(last?.phone || '')}">
                 </div>
+                ${sheet.duprRequired ? duprField('su-dupr', last?.duprId) : ''}
                 <div class="su-field">
                     <span class="su-legend">Payment</span>
                     ${paymentChoices('su-pay', 'UNPAID')}
@@ -226,6 +321,7 @@
                         <input id="su-ename" name="name" autocomplete="name" maxlength="60" value="${esc(e.name)}"></div>
                     <div class="su-field"><label for="su-ephone">Phone number</label>
                         <input id="su-ephone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" value="${esc(e.phone)}"></div>
+                    ${(sheet.duprRequired || e.duprId) && !isProfileEntry(e) ? duprField('su-edupr', e.duprId) : ''}
                     <div class="su-field"><span class="su-legend">Payment</span>${paymentChoices('su-epay', e.paymentStatus)}</div>
                     <div id="su-eutr-wrap" ${e.paymentStatus === 'UNPAID' ? 'hidden' : ''}>${utrField('su-eutr', e.utr)}</div>
                     <div class="su-error" id="su-edit-error" hidden></div>
@@ -238,7 +334,7 @@
                     <div class="su-mine-head">
                         <div class="su-who">
                             <div class="su-name">${esc(e.name)}</div>
-                            <div class="su-phone">${esc(e.phone)}</div>
+                            <div class="su-phone">${esc([e.phone, e.duprId && `DUPR ${e.duprId}`].filter(Boolean).join(' · '))}</div>
                             <div class="su-standing${e.waitlisted ? ' is-waitlisted' : ''}">${esc(standing(e))}</div>
                         </div>
                         <span class="su-pill su-pill-${e.paymentStatus}">${PAYMENT_LABELS[e.paymentStatus]}</span>
@@ -290,7 +386,7 @@
 
     function render() {
         const { sheet } = state;
-        document.title = `${sheet.title} · Signup`;
+        document.title = `${sheet.title} · Signup · GameManager`;
         // Keep any half-typed enrolment across background refreshes.
         const draft = captureDraft();
         root.innerHTML = `
@@ -298,9 +394,11 @@
             ${sheet.open ? '' : `<div class="su-banner" role="status">${esc(sheet.closedReason || 'Signups are closed.')}</div>`}
             ${renderMine(sheet)}
             ${renderPayment(sheet)}
+            ${renderMeCard(sheet)}
             ${renderEnrolForm(sheet)}
             ${renderList(sheet)}
-            <p class="su-footer">Only the organiser sees full phone numbers.<br>You can edit enrolments made from this device.</p>`;
+            <p class="su-footer">Only the organiser sees full phone numbers.<br>You can edit enrolments made from this device${hasProfile() ? ', or your own from any device' : ''}.<br>
+                <a href="${esc(playerPageUrl())}">${hasProfile() ? 'Your player profile' : 'Set up a player profile'}</a></p>`;
         restoreDraft(draft);
         bind();
     }
@@ -309,13 +407,14 @@
         const form = document.getElementById('su-form');
         if (!form) return null;
         const fd = new FormData(form);
-        return { name: fd.get('name'), phone: fd.get('phone'), pay: fd.get('su-pay'), utr: fd.get('utr'), focus: document.activeElement?.id };
+        return { name: fd.get('name'), phone: fd.get('phone'), duprId: fd.get('duprId'), pay: fd.get('su-pay'), utr: fd.get('utr'), focus: document.activeElement?.id };
     }
     function restoreDraft(draft) {
         const form = document.getElementById('su-form');
         if (!draft || !form) return;
         if (draft.name) form.elements.name.value = draft.name;
         if (draft.phone) form.elements.phone.value = draft.phone;
+        if (draft.duprId && form.elements.duprId) form.elements.duprId.value = draft.duprId;
         if (draft.pay) {
             const radio = document.getElementById(`su-pay-${draft.pay}`);
             if (radio) radio.checked = true;
@@ -362,7 +461,37 @@
         });
 
         // Show the transaction ID box only when Paid is picked.
-        [['su-pay', 'su-utr-wrap'], ['su-epay', 'su-eutr-wrap']].forEach(([radioName, wrapId]) => {
+        document.getElementById('su-me-form')?.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            if (busy) return;
+            const form = ev.target;
+            const fd = new FormData(form);
+            const body = { paymentStatus: fd.get('su-mpay') || 'UNPAID' };
+            const utr = String(fd.get('utr') || '').trim();
+            if (body.paymentStatus === 'PAID' && utr) body.utr = utr;
+            const done = setBusy(form.querySelector('button[type=submit]'), 'Enrolling…');
+            try {
+                const res = await api('/entries/me', { method: 'POST', body });
+                state = { sheet: res.sheet, entries: res.entries, me: res.me };
+                done();
+                render();
+                const me = state.entries.find(e => e.id === res.entryId);
+                toast(!me?.waitlisted ? "You're enrolled!"
+                    : me.paymentStatus === 'PAID' ? "You're on the waitlist — all spots are taken"
+                    : "You're on the waitlist — pay to confirm your spot");
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            } catch (err) {
+                done();
+                if (err.status === 401) {
+                    try { localStorage.removeItem('gm_token'); } catch {}
+                    toast('Please sign in again');
+                    return refreshNow();
+                }
+                showFieldError('su-me-error', err.message);
+            }
+        });
+
+        [['su-pay', 'su-utr-wrap'], ['su-epay', 'su-eutr-wrap'], ['su-mpay', 'su-mutr-wrap']].forEach(([radioName, wrapId]) => {
             root.querySelectorAll(`input[name="${radioName}"]`).forEach(r => r.addEventListener('change', () => {
                 const wrap = document.getElementById(wrapId);
                 if (wrap) wrap.hidden = r.value === 'UNPAID';
@@ -378,12 +507,17 @@
             if (body.paymentStatus === 'PAID' && String(fd.get('utr') || '').trim()) body.utr = String(fd.get('utr')).trim();
             if (!body.name) return showFieldError('su-form-error', 'Please enter your name.');
             if (body.phone.replace(/\D/g, '').length < 7) return showFieldError('su-form-error', 'Please enter a valid phone number.');
+            if (form.elements.duprId) {
+                body.duprId = cleanDuprId(fd.get('duprId'));
+                if (!body.duprId) return showFieldError('su-form-error', 'This is a DUPR game — please enter your DUPR ID.');
+                if (!DUPR_ID_RE.test(body.duprId)) return showFieldError('su-form-error', 'DUPR ID should be 4 to 20 letters or digits.');
+            }
             const done = setBusy(form.querySelector('button[type=submit]'), 'Enrolling…');
             try {
                 const res = await api('/entries', { method: 'POST', body });
                 writeKeys([...readKeys(), { id: res.entryId, key: res.editKey }]);
-                writeLastMe(body.name, body.phone);
-                state = { sheet: res.sheet, entries: res.entries };
+                writeLastMe(body.name, body.phone, body.duprId);
+                state = { sheet: res.sheet, entries: res.entries, me: res.me };
                 form.reset();
                 done();
                 render();
@@ -413,6 +547,11 @@
             const fd = new FormData(form);
             const body = { name: String(fd.get('name') || '').trim(), phone: String(fd.get('phone') || '').trim(), paymentStatus: fd.get('su-epay') };
             if (body.paymentStatus !== 'UNPAID') body.utr = String(fd.get('utr') || '').trim();
+            if (form.elements.duprId) {
+                body.duprId = cleanDuprId(fd.get('duprId'));
+                if (!body.duprId && state.sheet.duprRequired) return showFieldError('su-edit-error', 'This is a DUPR game — please enter your DUPR ID.');
+                if (body.duprId && !DUPR_ID_RE.test(body.duprId)) return showFieldError('su-edit-error', 'DUPR ID should be 4 to 20 letters or digits.');
+            }
             const done = setBusy(form.querySelector('button[type=submit]'), 'Saving…');
             try {
                 const res = await api(`/entries/${encodeURIComponent(id)}`, { method: 'PATCH', body, editKey: keyFor(id) });
@@ -503,6 +642,14 @@
             state = await api('');
             render();
         } catch { /* keep showing the last good state */ }
+    }
+
+    /** Reload now, e.g. after a sign-in expired, regardless of what is open. */
+    async function refreshNow() {
+        try {
+            state = await api('');
+            render();
+        } catch { /* keep the last good state */ }
     }
 
     setInterval(refresh, 30000);

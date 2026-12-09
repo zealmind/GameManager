@@ -58,6 +58,8 @@ export interface SignupSheet {
   paymentQr: string | null;  /** Max enrolled (paid) spots; later payers go to the waitlist. null = unlimited. */
   capacity: number | null;
   open: boolean;
+  /** DUPR game: everyone enrolling through the link must give a DUPR ID. */
+  duprRequired: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -74,20 +76,41 @@ export interface SignupEntry {
   source: SignupEntrySource;
   /** Event player this entry stands for (organiser-added entries). */
   playerId: string | null;
+  /** Signed-in player who enrolled with their profile; they can manage it from any device. */
+  userId: string | null;
   paymentStatus: SignupPaymentStatus;
   editKeyHash: string;
   /** When the entry was last marked paid; orders the enrolled list. null when unpaid. */
   paidAt: string | null;
   /** UPI transaction reference (UTR) the payer gave, if any. Optional, not verified. */
   utr: string | null;
+  /**
+   * DUPR ID, uppercased: typed by a guest, or copied from a signed-in player's profile
+   * (and kept in step with it). null when not given.
+   */
+  duprId: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
 export type SheetInput = Partial<Pick<SignupSheet,
-  'title' | 'date' | 'time' | 'endTime' | 'venue' | 'city' | 'details' | 'fee' | 'paymentInfo' | 'paymentQr' | 'capacity' | 'open'>>;
+  'title' | 'date' | 'time' | 'endTime' | 'venue' | 'city' | 'details' | 'fee' | 'paymentInfo' | 'paymentQr' | 'capacity'
+  | 'open' | 'duprRequired'>>;
 
-export type EntryInput = Partial<Pick<SignupEntry, 'name' | 'phone' | 'paymentStatus' | 'utr'>>;
+export type EntryInput = Partial<Pick<SignupEntry, 'name' | 'phone' | 'paymentStatus' | 'utr' | 'duprId'>>;
+
+/** DUPR IDs are 4–20 letters or digits; stored uppercased. */
+export const DUPR_ID_PATTERN = /^[A-Z0-9]{4,20}$/;
+
+/** '' or null clears it. */
+export function parseDuprId(raw: unknown): Result<string | null> {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== 'string') return { ok: false, error: 'DUPR ID must be text' };
+  const id = raw.replace(/\s/g, '').toUpperCase();
+  if (!id) return { ok: true, value: null };
+  if (!DUPR_ID_PATTERN.test(id)) return { ok: false, error: 'DUPR ID should be 4 to 20 letters or digits' };
+  return { ok: true, value: id };
+}
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -184,6 +207,10 @@ export function validateSheetInput(input: any): Result<SheetInput> {
     if (typeof input.open !== 'boolean') return { ok: false, error: 'open must be true or false' };
     out.open = input.open;
   }
+  if (input.duprRequired !== undefined) {
+    if (typeof input.duprRequired !== 'boolean') return { ok: false, error: 'duprRequired must be true or false' };
+    out.duprRequired = input.duprRequired;
+  }
   if (input.paymentQr !== undefined) {
     if (input.paymentQr === null || input.paymentQr === '') {
       out.paymentQr = null;
@@ -202,10 +229,12 @@ export function validateSheetInput(input: any): Result<SheetInput> {
 /**
  * Validate and normalise enrolment fields. With `partial`, missing fields are left out.
  * `statuses` limits the payment statuses accepted (public callers cannot pick PAY_AT_VENUE).
+ * `phoneOptional` allows an empty phone (signed-in players are reachable by email).
  */
 export function validateEntryInput(
   input: any,
-  { partial = false, statuses = PUBLIC_PAYMENT_STATUSES }: { partial?: boolean; statuses?: SignupPaymentStatus[] } = {},
+  { partial = false, statuses = PUBLIC_PAYMENT_STATUSES, phoneOptional = false }:
+    { partial?: boolean; statuses?: SignupPaymentStatus[]; phoneOptional?: boolean } = {},
 ): Result<EntryInput> {
   if (!input || typeof input !== 'object') return { ok: false, error: 'Invalid request body' };
   const out: EntryInput = {};
@@ -216,7 +245,9 @@ export function validateEntryInput(
     if (!r.value) return { ok: false, error: 'Name is required' };
     out.name = r.value;
   }
-  if (input.phone !== undefined || !partial) {
+  if (phoneOptional && (input.phone === '' || (typeof input.phone === 'string' && !input.phone.trim()))) {
+    out.phone = '';
+  } else if (input.phone !== undefined || !partial) {
     if (typeof input.phone !== 'string') return { ok: false, error: 'Phone number is required' };
     const phone = normalizePhone(input.phone);
     const digits = phone.replace(/\D/g, '');
@@ -242,6 +273,11 @@ export function validateEntryInput(
     out.utr = utr || null;
   } else if (input.utr === null) {
     out.utr = null;
+  }
+  if (input.duprId !== undefined) {
+    const r = parseDuprId(input.duprId);
+    if (!r.ok) return r;
+    out.duprId = r.value;
   }
   return { ok: true, value: out };
 }

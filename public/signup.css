@@ -33,6 +33,17 @@ body {
     padding: 16px 16px calc(32px + env(safe-area-inset-bottom));
 }
 
+/* App name bar above the signup sheet and player profile pages. */
+.su-brand {
+    max-width: 480px; margin: 0 auto; padding: 14px 16px 0;
+    display: flex; align-items: center; gap: 8px;
+}
+.su-brand a { display: inline-flex; align-items: center; gap: 8px; color: var(--text); text-decoration: none; }
+.su-brand img { width: 28px; height: 28px; border-radius: 6px; }
+.su-brand-name { font-size: 17px; font-weight: 800; letter-spacing: -0.01em; }
+.su-brand-tag { margin-left: auto; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.su-brand + .su-page { padding-top: 10px; }
+
 .su-loading, .su-error-state {
     text-align: center;
     padding: 80px 16px;
@@ -92,6 +103,19 @@ body {
 .su-pay-info { font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .su-hint { font-size: 12px; color: var(--text-secondary); }
 .su-optional { font-weight: 400; }
+
+/* Player profile (player.html) and the sign-in card on signup sheets */
+/* a.su-btn.su-google-btn: must beat .su-btn (blue), which comes later in this file. */
+a.su-btn.su-google-btn { background: #fff; color: var(--text); border: 1px solid var(--border); gap: 10px; }
+a.su-btn.su-google-btn:hover { border-color: var(--primary); }
+.pp-note { margin-top: 10px; text-align: center; }
+.pp-back { margin-top: 12px; text-align: center; font-size: 14px; }
+/* Inline text links only — buttons that are links keep their own colours. */
+.pp-back a, .su-me-line a { color: var(--primary); font-weight: 600; }
+.pp-saved { margin-bottom: 12px; }
+.su-me-line { font-size: 13px; color: var(--text-secondary); margin-bottom: 12px; }
+.su-me .su-btn + .su-hint { margin-top: 8px; text-align: center; }
+a.su-btn { text-decoration: none; }
 
 /* Amount + UPI */
 .su-amount {

@@ -5,6 +5,7 @@ import type { EventPlayerRegistration } from '../models/EventPlayerRegistration'
 import type { Game } from '../models/Game';
 import crypto from 'node:crypto';
 import { SignupStore } from './SignupStore';
+import { PlayerProfileStore } from './PlayerProfileStore';
 
 type ShareAccess = { token: string; permission: 'viewer' | 'moderator'; invitedBy: string; createdAt: string };
 
@@ -111,6 +112,7 @@ export class Database {
     await this.migrateAddUserActivity();
     await this.load();
     await SignupStore.getInstance().init(this.client);
+    await PlayerProfileStore.getInstance().init(this.client);
   }
 
   /** King of the Courts: ladder state on events, round + winner on games. */

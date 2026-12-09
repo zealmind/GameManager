@@ -82,9 +82,12 @@ export class SignupStore {
       "ALTER TABLE signup_entries ADD COLUMN source TEXT NOT NULL DEFAULT 'SIGNUP'",
       'ALTER TABLE signup_entries ADD COLUMN player_id TEXT',
       'ALTER TABLE signup_entries ADD COLUMN utr TEXT',
+      'ALTER TABLE signup_entries ADD COLUMN user_id TEXT',
       'ALTER TABLE signup_sheets ADD COLUMN end_time TEXT',
       'ALTER TABLE signup_sheets ADD COLUMN venue TEXT',
       'ALTER TABLE signup_sheets ADD COLUMN city TEXT',
+      'ALTER TABLE signup_sheets ADD COLUMN dupr_required INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE signup_entries ADD COLUMN dupr_id TEXT',
     ]) {
       try {
         await client.execute(sql);
@@ -122,6 +125,7 @@ export class SignupStore {
         paymentQr: r.payment_qr || null,
         capacity: r.capacity == null ? null : Number(r.capacity),
         open: Number(r.is_open) !== 0,
+        duprRequired: Number(r.dupr_required) === 1,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       };
@@ -137,11 +141,13 @@ export class SignupStore {
         phone: r.phone || '',
         source: r.source === 'ORGANIZER' ? 'ORGANIZER' : 'SIGNUP',
         playerId: r.player_id || null,
+        userId: r.user_id || null,
         // 'PAY_AT_VENUE' from before the two-status model counts as not paid.
         paymentStatus: (SIGNUP_PAYMENT_STATUSES.includes(r.payment_status) ? r.payment_status : 'UNPAID') as SignupPaymentStatus,
         editKeyHash: r.edit_key_hash,
         paidAt: isConfirmedPayment(r.payment_status) ? (r.paid_at || r.created_at) : null,
         utr: r.utr || null,
+        duprId: r.dupr_id || null,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       };
@@ -161,8 +167,8 @@ export class SignupStore {
   private async saveSheet(s: SignupSheet): Promise<void> {
     await this.db().execute(
       `INSERT INTO signup_sheets (event_id, token, title, event_date, event_time, format_text, details, fee,
-         payment_info, payment_qr, capacity, is_open, created_at, updated_at, end_time, venue, city)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         payment_info, payment_qr, capacity, is_open, created_at, updated_at, end_time, venue, city, dupr_required)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(event_id) DO UPDATE SET
          token = excluded.token,
          title = excluded.title,
@@ -178,16 +184,18 @@ export class SignupStore {
          updated_at = excluded.updated_at,
          end_time = excluded.end_time,
          venue = excluded.venue,
-         city = excluded.city`,
+         city = excluded.city,
+         dupr_required = excluded.dupr_required`,
       [s.eventId, s.token, s.title, s.date, s.time, s.format, s.details, s.fee,
-        s.paymentInfo, s.paymentQr, s.capacity, s.open ? 1 : 0, s.createdAt, s.updatedAt, s.endTime, s.venue, s.city],
+        s.paymentInfo, s.paymentQr, s.capacity, s.open ? 1 : 0, s.createdAt, s.updatedAt, s.endTime, s.venue, s.city,
+        s.duprRequired ? 1 : 0],
     );
   }
 
   private async saveEntry(e: SignupEntry): Promise<void> {
     await this.db().execute(
-      `INSERT INTO signup_entries (id, event_id, name, phone, payment_status, edit_key_hash, created_at, updated_at, paid_at, source, player_id, utr)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO signup_entries (id, event_id, name, phone, payment_status, edit_key_hash, created_at, updated_at, paid_at, source, player_id, utr, user_id, dupr_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          name = excluded.name,
          phone = excluded.phone,
@@ -195,9 +203,11 @@ export class SignupStore {
          updated_at = excluded.updated_at,
          paid_at = excluded.paid_at,
          player_id = excluded.player_id,
-         utr = excluded.utr`,
+         utr = excluded.utr,
+         user_id = excluded.user_id,
+         dupr_id = excluded.dupr_id`,
       [e.id, e.eventId, e.name, e.phone, e.paymentStatus, e.editKeyHash, e.createdAt, e.updatedAt, e.paidAt,
-        e.source, e.playerId, e.utr],
+        e.source, e.playerId, e.utr, e.userId, e.duprId],
     );
   }
 
@@ -234,6 +244,7 @@ export class SignupStore {
         paymentQr: null,
         capacity: null,
         open: true,
+        duprRequired: false,
         createdAt: now,
         ...input,
         updatedAt: now,
@@ -279,25 +290,54 @@ export class SignupStore {
     return this.entries.get(eventId)?.get(entryId);
   }
 
+  /** The entry a signed-in player made on this sheet, if any. */
+  findEntryByUser(eventId: string, userId: string): SignupEntry | undefined {
+    return Array.from(this.entryMap(eventId).values()).find(e => e.userId === userId);
+  }
+
   private findDuplicate(eventId: string, name: string, phone: string, excludeId?: string): SignupEntry | undefined {
+    // Signed-in players may leave the phone empty; they are kept unique per account instead.
+    if (!phone) return undefined;
     const key = name.toLowerCase();
     return Array.from(this.entryMap(eventId).values()).find(e =>
       e.id !== excludeId && e.phone === phone && e.name.toLowerCase() === key);
   }
 
-  /** Add an enrolment. Returns the entry and the one-time edit key for the enrolling device. */
-  async addEntry(eventId: string, input: Required<EntryInput>): Promise<Result<{ entry: SignupEntry; editKey: string }>> {
+  /** Another entry on this sheet with the same DUPR ID: one person can't hold two spots. */
+  private findDuprDuplicate(eventId: string, duprId: string | null | undefined, excludeId?: string): SignupEntry | undefined {
+    if (!duprId) return undefined;
+    return Array.from(this.entryMap(eventId).values()).find(e => e.id !== excludeId && e.duprId === duprId);
+  }
+
+  /**
+   * Add an enrolment. Returns the entry and the one-time edit key for the enrolling device.
+   * With `userId` the entry belongs to that signed-in player (one per player per sheet).
+   * `takeOverId` names an existing row that is this same person (matched by the caller);
+   * the new entry replaces it.
+   */
+  async addEntry(
+    eventId: string,
+    input: Required<EntryInput>,
+    { userId = null, takeOverId }: { userId?: string | null; takeOverId?: string } = {},
+  ): Promise<Result<{ entry: SignupEntry; editKey: string }>> {
     const map = this.entryMap(eventId);
-    if (map.size >= SIGNUP_LIMITS.maxEntries) {
+    if (userId && this.findEntryByUser(eventId, userId)) {
+      return { ok: false, error: 'You are already enrolled on this sheet', status: 409 };
+    }
+    // The organiser already added this person on the event page (or the caller found their
+    // earlier row): the signup takes over that row, keeping a Paid mark and its place in the order.
+    const nameKey = input.name.toLowerCase();
+    const replaced = (takeOverId ? map.get(takeOverId) : undefined)
+      ?? Array.from(map.values()).find(e => e.source === 'ORGANIZER' && e.name.toLowerCase() === nameKey);
+    if (!replaced && map.size >= SIGNUP_LIMITS.maxEntries) {
       return { ok: false, error: 'This signup sheet is full' };
     }
-    if (this.findDuplicate(eventId, input.name, input.phone)) {
+    if (this.findDuplicate(eventId, input.name, input.phone, replaced?.id)) {
       return { ok: false, error: `${input.name} is already enrolled with this phone number`, status: 409 };
     }
-    // The organiser already added this person on the event page: the signup takes over
-    // that row (keeping a Paid mark the organiser set and its place in the paid order).
-    const nameKey = input.name.toLowerCase();
-    const organizerRow = Array.from(map.values()).find(e => e.source === 'ORGANIZER' && e.name.toLowerCase() === nameKey);
+    if (this.findDuprDuplicate(eventId, input.duprId, replaced?.id)) {
+      return { ok: false, error: `DUPR ID ${input.duprId} is already enrolled on this sheet`, status: 409 };
+    }
     const editKey = crypto.randomBytes(24).toString('base64url');
     const now = nowIso();
     const entry: SignupEntry = {
@@ -307,24 +347,28 @@ export class SignupStore {
       phone: input.phone,
       source: 'SIGNUP',
       playerId: null,
+      userId,
       paymentStatus: input.paymentStatus,
       editKeyHash: hashEditKey(editKey),
       paidAt: isConfirmedPayment(input.paymentStatus) ? now : null,
       utr: isConfirmedPayment(input.paymentStatus) ? (input.utr ?? null) : null,
+      duprId: input.duprId ?? null,
       createdAt: now,
       updatedAt: now,
     };
-    if (organizerRow) {
-      entry.playerId = organizerRow.playerId;
-      entry.createdAt = organizerRow.createdAt;
-      if (isConfirmedPayment(organizerRow.paymentStatus) && !isConfirmedPayment(entry.paymentStatus)) {
-        entry.paymentStatus = organizerRow.paymentStatus;
-        entry.paidAt = organizerRow.paidAt;
-      } else if (isConfirmedPayment(organizerRow.paymentStatus)) {
-        entry.paidAt = organizerRow.paidAt;
+    if (replaced) {
+      entry.playerId = replaced.playerId;
+      entry.createdAt = replaced.createdAt;
+      if (isConfirmedPayment(replaced.paymentStatus) && !isConfirmedPayment(entry.paymentStatus)) {
+        entry.paymentStatus = replaced.paymentStatus;
+        entry.paidAt = replaced.paidAt;
+        entry.utr = replaced.utr;
+      } else if (isConfirmedPayment(replaced.paymentStatus)) {
+        entry.paidAt = replaced.paidAt;
+        entry.utr = entry.utr ?? replaced.utr;
       }
-      map.delete(organizerRow.id);
-      await this.db().execute('DELETE FROM signup_entries WHERE id = ?', [organizerRow.id]);
+      map.delete(replaced.id);
+      await this.db().execute('DELETE FROM signup_entries WHERE id = ?', [replaced.id]);
     }
     await this.saveEntry(entry);
     map.set(entry.id, entry);
@@ -344,9 +388,39 @@ export class SignupStore {
     if (this.findDuplicate(eventId, next.name, next.phone, entryId)) {
       return { ok: false, error: `${next.name} is already enrolled with this phone number`, status: 409 };
     }
+    if (this.findDuprDuplicate(eventId, next.duprId, entryId)) {
+      return { ok: false, error: `DUPR ID ${next.duprId} is already enrolled on this sheet`, status: 409 };
+    }
     await this.saveEntry(next);
     this.entryMap(eventId).set(entryId, next);
     return { ok: true, value: next };
+  }
+
+  /** Sheets where this signed-in player is enrolled and a DUPR ID is required. */
+  duprSheetsOfUser(userId: string): SignupSheet[] {
+    const out: SignupSheet[] = [];
+    for (const [eventId, map] of this.entries) {
+      const sheet = this.sheets.get(eventId);
+      if (sheet?.duprRequired && Array.from(map.values()).some(e => e.userId === userId)) out.push(sheet);
+    }
+    return out;
+  }
+
+  /** A player edited their profile: carry the new name, phone and DUPR ID onto their enrolments. */
+  async updateUserEntries(
+    userId: string,
+    { name, phone, duprId }: { name: string; phone: string; duprId: string | null },
+  ): Promise<void> {
+    const writes: Array<Promise<unknown>> = [];
+    for (const map of this.entries.values()) {
+      for (const e of map.values()) {
+        if (e.userId !== userId || (e.name === name && e.phone === phone && e.duprId === duprId)) continue;
+        const next = { ...e, name, phone, duprId, updatedAt: nowIso() };
+        map.set(e.id, next);
+        writes.push(this.saveEntry(next));
+      }
+    }
+    await Promise.all(writes);
   }
 
   async removeEntry(eventId: string, entryId: string): Promise<boolean> {
@@ -400,11 +474,13 @@ export class SignupStore {
         phone: '',
         source: 'ORGANIZER',
         playerId: p.id,
+        userId: null,
         paymentStatus: 'UNPAID',
         // Random, never handed out: nobody can edit this entry from the public page.
         editKeyHash: hashEditKey(crypto.randomBytes(24).toString('base64url')),
         paidAt: null,
         utr: null,
+        duprId: null, // the event player's own DUPR ID is on the player record
         createdAt: now,
         updatedAt: now,
       };

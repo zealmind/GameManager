@@ -62,6 +62,58 @@ function toIso(value: unknown): string | null {
   return s;
 }
 
+class OAuthEmailTakenError extends Error {}
+
+/**
+ * The account for a Google or GitHub sign-in:
+ *  1. the account made with this provider login before, else
+ *  2. an existing account with the same email, when the provider says it has verified that
+ *     email (so someone signing in with Google can use the account they registered with a
+ *     password or GitHub), else
+ *  3. a new account.
+ * Throws OAuthEmailTakenError when the email is taken but unverified by the provider.
+ */
+async function findOrCreateOAuthUser(p: {
+  provider: 'google' | 'github';
+  providerId: string;
+  email: string | null;
+  emailVerified: boolean;
+  name: string;
+  avatarUrl: string | null;
+}): Promise<string> {
+  const existing = await db.client.execute(
+    'SELECT id FROM users WHERE provider = ? AND provider_id = ?', [p.provider, p.providerId]);
+  if (existing.rows.length > 0) return (existing.rows[0] as any).id as string;
+
+  const email = p.email || `${p.providerId}@${p.provider}.user`;
+  if (p.email) {
+    const sameEmail = await db.client.execute(
+      'SELECT id, provider FROM users WHERE LOWER(email) = LOWER(?)', [p.email]);
+    if (sameEmail.rows.length > 0) {
+      const row = sameEmail.rows[0] as any;
+      if (!p.emailVerified) throw new OAuthEmailTakenError();
+      console.log(`[auth] ${p.provider} sign-in linked to existing ${row.provider} account ${row.id}`);
+      return row.id as string;
+    }
+  }
+
+  const userId = crypto.randomUUID();
+  await db.client.execute(
+    'INSERT INTO users (id, email, name, provider, provider_id, avatar_url) VALUES (?, ?, ?, ?, ?, ?)',
+    [userId, email, p.name, p.provider, p.providerId, p.avatarUrl]
+  );
+  return userId;
+}
+
+function oauthFailure(res: any, provider: string, err: unknown) {
+  if (err instanceof OAuthEmailTakenError) {
+    return res.status(409).send(
+      'An account with this email already exists. Sign in with your email and password instead.');
+  }
+  console.error(`${provider} callback error`, err);
+  res.status(500).send('OAuth failed');
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 
@@ -300,29 +352,23 @@ router.get('/github/callback', async (req, res) => {
         Accept: 'application/json'
       }
     });
-    const emails = await emailsRes.json() as Array<{ primary?: boolean; email?: string }>;
-    const primaryEmail = (emails.find((e: any) => e.primary)?.email || emails[0]?.email || `${userData.id}@github.user`) as string;
+    const emails = await emailsRes.json() as Array<{ primary?: boolean; email?: string; verified?: boolean }>;
+    const primary = Array.isArray(emails) ? (emails.find(e => e.primary) || emails[0]) : undefined;
 
-    const id = crypto.randomUUID();
-    const existing = await db.client.execute('SELECT id FROM users WHERE provider = ? AND provider_id = ?', ['github', String(userData.id)]);
-
-    let userId: string;
-    if (existing.rows.length > 0) {
-      userId = (existing.rows[0] as any).id;
-    } else {
-      userId = crypto.randomUUID();
-      await db.client.execute(
-        'INSERT INTO users (id, email, name, provider, provider_id, avatar_url) VALUES (?, ?, ?, ?, ?, ?)',
-        [userId, primaryEmail, userData.name || userData.login || 'GitHub User', 'github', String(userData.id), userData.avatar_url || null]
-      );
-    }
+    const userId = await findOrCreateOAuthUser({
+      provider: 'github',
+      providerId: String(userData.id),
+      email: primary?.email || null,
+      emailVerified: primary?.verified === true,
+      name: userData.name || userData.login || 'GitHub User',
+      avatarUrl: userData.avatar_url || null,
+    });
 
     await logLogin(userId, 'github', req);
     const token = signJwt(userId);
     res.redirect(buildPostAuthRedirect(stored.redirect, token));
   } catch (err) {
-    console.error('GitHub callback error', err);
-    res.status(500).send('OAuth failed');
+    oauthFailure(res, 'GitHub', err);
   }
 });
 
@@ -374,28 +420,24 @@ router.get('/google/callback', async (req, res) => {
     const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
       headers: { Authorization: `Bearer ${tokenData.access_token}` }
     });
-    const userData = await userRes.json() as { sub: string; email?: string; name?: string; picture?: string };
+    const userData = await userRes.json() as {
+      sub: string; email?: string; email_verified?: boolean | string; name?: string; picture?: string;
+    };
 
-    const id = crypto.randomUUID();
-    const existing = await db.client.execute('SELECT id FROM users WHERE provider = ? AND provider_id = ?', ['google', userData.sub]);
-
-    let userId: string;
-    if (existing.rows.length > 0) {
-      userId = (existing.rows[0] as any).id;
-    } else {
-      userId = crypto.randomUUID();
-      await db.client.execute(
-        'INSERT INTO users (id, email, name, provider, provider_id, avatar_url) VALUES (?, ?, ?, ?, ?, ?)',
-        [userId, userData.email || `${userData.sub}@google.user`, userData.name || 'Google User', 'google', userData.sub, userData.picture || null]
-      );
-    }
+    const userId = await findOrCreateOAuthUser({
+      provider: 'google',
+      providerId: userData.sub,
+      email: userData.email || null,
+      emailVerified: userData.email_verified === true || userData.email_verified === 'true',
+      name: userData.name || 'Google User',
+      avatarUrl: userData.picture || null,
+    });
 
     await logLogin(userId, 'google', req);
     const token = signJwt(userId);
     res.redirect(buildPostAuthRedirect(stored.redirect, token));
   } catch (err) {
-    console.error('Google callback error', err);
-    res.status(500).send('OAuth failed');
+    oauthFailure(res, 'Google', err);
   }
 });
 

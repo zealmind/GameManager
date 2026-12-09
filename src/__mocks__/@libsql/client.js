@@ -10,6 +10,7 @@ class MockClient {
       user_access_log: [],
       signup_sheets: [],
       signup_entries: [],
+      player_profiles: [],
     };
   }
 
@@ -118,7 +119,7 @@ class MockClient {
     }
     if (sql.includes('INTO signup_sheets')) {
       const cols = ['event_id', 'token', 'title', 'event_date', 'event_time', 'format_text', 'details', 'fee',
-        'payment_info', 'payment_qr', 'capacity', 'is_open', 'created_at', 'updated_at', 'end_time', 'venue', 'city'];
+        'payment_info', 'payment_qr', 'capacity', 'is_open', 'created_at', 'updated_at', 'end_time', 'venue', 'city', 'dupr_required'];
       const row = Object.fromEntries(cols.map((c, i) => [c, args[i] ?? null]));
       const idx = this.data.signup_sheets.findIndex(r => r.event_id === row.event_id);
       if (idx >= 0) this.data.signup_sheets[idx] = { ...row, created_at: this.data.signup_sheets[idx].created_at };
@@ -126,11 +127,19 @@ class MockClient {
       return;
     }
     if (sql.includes('INTO signup_entries')) {
-      const cols = ['id', 'event_id', 'name', 'phone', 'payment_status', 'edit_key_hash', 'created_at', 'updated_at', 'paid_at', 'source', 'player_id', 'utr'];
+      const cols = ['id', 'event_id', 'name', 'phone', 'payment_status', 'edit_key_hash', 'created_at', 'updated_at', 'paid_at', 'source', 'player_id', 'utr', 'user_id', 'dupr_id'];
       const row = Object.fromEntries(cols.map((c, i) => [c, args[i] ?? null]));
       const idx = this.data.signup_entries.findIndex(r => r.id === row.id);
       if (idx >= 0) this.data.signup_entries[idx] = { ...this.data.signup_entries[idx], ...row, created_at: this.data.signup_entries[idx].created_at };
       else this.data.signup_entries.push(row);
+      return;
+    }
+    if (sql.includes('INTO player_profiles')) {
+      const cols = ['user_id', 'name', 'phone', 'dupr_id', 'email', 'created_at', 'updated_at'];
+      const row = Object.fromEntries(cols.map((c, i) => [c, args[i] ?? null]));
+      const idx = this.data.player_profiles.findIndex(r => r.user_id === row.user_id);
+      if (idx >= 0) this.data.player_profiles[idx] = { ...row, created_at: this.data.player_profiles[idx].created_at };
+      else this.data.player_profiles.push(row);
       return;
     }
     if (sql.includes('shared_access')) {
@@ -207,7 +216,12 @@ class MockClient {
       if (idx >= 0) this.data.games[idx] = row;
       else this.data.games.push(row);
     } else if (sql.includes('INTO users')) {
-      this.data.users.push({ id: args[0], email: args[1], name: args[2] });
+      const hasProvider = sql.includes('provider_id');
+      this.data.users.push({
+        id: args[0], email: args[1], name: args[2],
+        provider: hasProvider ? args[3] : (args[4] ?? args[3]),
+        provider_id: hasProvider ? args[4] : null,
+      });
     }
   }
 
@@ -235,12 +249,19 @@ class MockClient {
     }
     if (sql.includes('FROM signup_sheets')) return this.data.signup_sheets;
     if (sql.includes('FROM signup_entries')) return this.data.signup_entries;
+    if (sql.includes('FROM player_profiles')) return this.data.player_profiles;
     if (sql.includes('FROM players')) return this.data.players;
     if (sql.includes('FROM events')) return this.data.events;
     if (sql.includes('FROM registrations')) return this.data.registrations;
     if (sql.includes('FROM games')) return this.data.games;
     if (sql.includes('FROM shared_access')) return this.data.shared_access;
     if (sql.includes('FROM users')) {
+      if (sql.includes('provider_id = ?')) {
+        return this.data.users.filter(u => u.provider === args[0] && u.provider_id === args[1]);
+      }
+      if (sql.includes('LOWER(email) = LOWER(?)')) {
+        return this.data.users.filter(u => String(u.email).toLowerCase() === String(args[0]).toLowerCase());
+      }
       if (args?.[0]) {
         return this.data.users.filter(u => u.email === args[0] || u.id === args[0]);
       }

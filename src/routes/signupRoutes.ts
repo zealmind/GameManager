@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { Database } from '../storage/Database';
 import { SignupStore } from '../storage/SignupStore';
-import type { ShareAccess } from '../middleware/auth';
+import { getBearerToken, resolveAuthUser, type AuthUser, type ShareAccess } from '../middleware/auth';
+import { PlayerProfileStore } from '../storage/PlayerProfileStore';
+import type { PlayerProfile } from '../models/PlayerProfile';
 import { withEventAccess, loadEvent } from '../middleware/eventAccess';
 import type { Event } from '../models/Event';
 import {
@@ -16,6 +18,7 @@ import {
 
 const db = Database.getInstance();
 const store = SignupStore.getInstance();
+const profiles = PlayerProfileStore.getInstance();
 
 const FORMAT_LABELS: Record<string, string> = {
   ROTATING_DOUBLES: 'Rotating Doubles',
@@ -23,6 +26,10 @@ const FORMAT_LABELS: Record<string, string> = {
   SINGLES_ROUND_ROBIN: 'Singles Round Robin',
   KING_OF_COURTS: 'King of the Courts',
 };
+
+const DUPR_REQUIRED_ERROR = 'This is a DUPR game — enter your DUPR ID to enrol';
+
+const normalizeDuprId =(id: string | undefined | null) => (id || '').trim().toUpperCase();
 
 function isOwnerOrModerator(event: any, req: any): boolean {
   const user = req.user as { id: string } | undefined;
@@ -52,6 +59,7 @@ function publicSheet(sheet: SignupSheet, event: Event | undefined) {
     hasPaymentQr: open && !!sheet.paymentQr,
     qrVersion: sheet.updatedAt,
     capacity: sheet.capacity,
+    duprRequired: sheet.duprRequired,
     open,
     closedReason: closedReason(sheet, event),
     updatedAt: sheet.updatedAt,
@@ -78,10 +86,16 @@ async function syncPlayers(event: Event | undefined): Promise<void> {
 }
 
 function ownerEntry(e: SignupEntry & { waitlisted: boolean }) {
+  const profile = e.userId ? profiles.get(e.userId) : undefined;
   return {
     id: e.id,
     name: e.name,
     phone: e.phone,
+    // Enrolled with a player profile: reachable by email, and DUPR ID for matching players.
+    signedIn: !!e.userId,
+    email: profile?.email || null,
+    // Given on enrolment (or from the profile); for organiser rows, the event player's.
+    duprId: e.duprId || (e.playerId ? normalizeDuprId(db.getPlayer(e.playerId)?.duprId) : '') || null,
     addedByOrganizer: e.source === 'ORGANIZER',
     paymentStatus: e.paymentStatus,
     utr: e.utr,
@@ -206,9 +220,22 @@ router.post('/:eventId/signup/import', ...guards, ownerAction(async (event, req,
   const added: string[] = [];
   for (const entry of candidates) {
     const key = entry.name.toLowerCase();
-    let player = ownPlayers.find(p => p.name.trim().toLowerCase() === key);
+    const duprId = entry.duprId || '';
+    // DUPR ID first (names vary: "Raj" vs "Raja K"), then name.
+    let player = duprId
+      ? ownPlayers.find(p => !!p.duprId && p.duprId.trim().toUpperCase() === duprId)
+      : undefined;
+    player ??= ownPlayers.find(p => p.name.trim().toLowerCase() === key);
+    if (player && duprId && !player.duprId) {
+      // Fill in a DUPR ID the organiser did not have yet.
+      try { player = (await db.updatePlayer(player.id, { duprId })) ?? player; } catch { /* keep the player as is */ }
+    }
     if (!player) {
-      player = await db.createPlayer(entry.name, userId);
+      try {
+        player = await db.createPlayer(entry.name, userId, duprId || undefined);
+      } catch {
+        player = await db.createPlayer(entry.name, userId); // DUPR ID clash: add without it
+      }
       ownPlayers.push(player);
     }
     if (event.getRegistration(player.id)) continue;
@@ -238,11 +265,26 @@ function parseEditKeys(header: unknown): Map<string, string> {
   return map;
 }
 
-async function publicView(sheet: SignupSheet, editKeys: Map<string, string>) {
+/** Signed-in player on a public page, or null. Never rejects: a bad token just means a guest. */
+async function signedInPlayer(req: any): Promise<AuthUser | null> {
+  const token = getBearerToken(req);
+  if (!token) return null;
+  const user = await resolveAuthUser(token);
+  // A super user acting as someone must not enrol or withdraw in their name.
+  return user && !user.impersonator ? user : null;
+}
+
+/** Made from this device (edit key) or by this signed-in player (any device). */
+function ownsEntry(entry: SignupEntry, editKey: string | undefined, user: AuthUser | null): boolean {
+  return store.canEdit(entry, editKey) || (!!user && entry.userId === user.id);
+}
+
+async function publicView(sheet: SignupSheet, editKeys: Map<string, string>, user: AuthUser | null) {
   const event = db.getEvent(sheet.eventId);
   await syncPlayers(event);
+  const profile = user ? profiles.get(user.id) : undefined;
   const entries = store.listEntries(sheet.eventId).map(e => {
-    const mine = store.canEdit(e, editKeys.get(e.id));
+    const mine = ownsEntry(e, editKeys.get(e.id), user);
     return {
       id: e.id,
       name: e.name,
@@ -250,21 +292,33 @@ async function publicView(sheet: SignupSheet, editKeys: Map<string, string>) {
       paymentStatus: e.paymentStatus,
       // Transaction IDs are between the payer and the organiser.
       utr: mine ? e.utr : null,
+      duprId: mine ? e.duprId : null,
       waitlisted: e.waitlisted,
       addedByOrganizer: e.source === 'ORGANIZER',
       createdAt: e.createdAt,
       mine,
     };
   });
-  return { sheet: publicSheet(sheet, event), entries };
+  return {
+    sheet: publicSheet(sheet, event),
+    entries,
+    me: user
+      ? {
+        signedIn: true,
+        email: user.email,
+        profile: profile ? { name: profile.name, phone: profile.phone, duprId: profile.duprId } : null,
+        enrolledEntryId: store.findEntryByUser(sheet.eventId, user.id)?.id ?? null,
+      }
+      : { signedIn: false },
+  };
 }
 
-function publicAction(handler: (sheet: SignupSheet, req: any, res: any) => Promise<any>) {
+function publicAction(handler: (sheet: SignupSheet, req: any, res: any, user: AuthUser | null) => Promise<any>) {
   return async (req: any, res: any) => {
     try {
       const sheet = store.getSheetByToken(String(req.params.token));
       if (!sheet) return res.status(404).json({ error: 'This signup link is invalid or has been replaced' });
-      await handler(sheet, req, res);
+      await handler(sheet, req, res, await signedInPlayer(req));
     } catch (err) {
       res.status(500).json({ error: 'Internal server error' });
     }
@@ -281,9 +335,9 @@ function requireOpen(sheet: SignupSheet, res: any): boolean {
 }
 
 // GET /public/signups/:token - event details + who has enrolled
-publicSignupRoutes.get('/:token', publicAction(async (sheet, req, res) => {
+publicSignupRoutes.get('/:token', publicAction(async (sheet, req, res, user) => {
   res.set('Cache-Control', 'no-store');
-  res.json(await publicView(sheet, parseEditKeys(req.headers['x-edit-keys'])));
+  res.json(await publicView(sheet, parseEditKeys(req.headers['x-edit-keys']), user));
 }));
 
 // GET /public/signups/:token/qr - payment QR image
@@ -297,45 +351,107 @@ publicSignupRoutes.get('/:token/qr', publicAction(async (sheet, _req, res) => {
 }));
 
 // POST /public/signups/:token/entries - enrol { name, phone, paymentStatus }
-publicSignupRoutes.post('/:token/entries', publicAction(async (sheet, req, res) => {
+publicSignupRoutes.post('/:token/entries', publicAction(async (sheet, req, res, user) => {
+  // Players with a profile enrol only themselves, through /entries/me.
+  if (user && profiles.get(user.id)) {
+    return res.status(403).json({ error: 'You are signed in — use Enrol me to enrol yourself' });
+  }
   if (!requireOpen(sheet, res)) return;
   const parsed = validateEntryInput(req.body);
   if (!parsed.ok) return sendError(res, parsed);
-  const result = await store.addEntry(sheet.eventId, parsed.value as Required<EntryInput>);
+  if (sheet.duprRequired && !parsed.value.duprId) {
+    return res.status(400).json({ error: DUPR_REQUIRED_ERROR });
+  }
+  const result = await store.addEntry(sheet.eventId, {
+    ...parsed.value,
+    duprId: parsed.value.duprId ?? null,
+  } as Required<EntryInput>);
   if (!result.ok) return sendError(res, result);
   const { entry, editKey } = result.value;
   const keys = parseEditKeys(req.headers['x-edit-keys']);
   keys.set(entry.id, editKey);
-  res.status(201).json({ entryId: entry.id, editKey, ...(await publicView(sheet, keys)) });
+  res.status(201).json({ entryId: entry.id, editKey, ...(await publicView(sheet, keys, user)) });
 }));
 
-// PATCH /public/signups/:token/entries/:entryId - edit own enrolment (X-Edit-Key)
-publicSignupRoutes.patch('/:token/entries/:entryId', publicAction(async (sheet, req, res) => {
+/**
+ * A row on this sheet that is already this player, so Enrol me replaces it instead of
+ * adding a second one:
+ *  - a player the organiser added on the event page with the profile's DUPR ID, or
+ *  - a guest enrolment with the profile's phone number, made from this device or under
+ *    the same name (phone numbers aren't verified, so the phone alone is not enough).
+ */
+function findOwnEarlierRow(sheet: SignupSheet, profile: PlayerProfile, editKeys: Map<string, string>): SignupEntry | undefined {
+  const entries = store.listEntries(sheet.eventId);
+  const dupr = normalizeDuprId(profile.duprId);
+  const byDupr = dupr
+    ? entries.find(e => e.source === 'ORGANIZER' && !!e.playerId
+      && normalizeDuprId(db.getPlayer(e.playerId)?.duprId) === dupr)
+    : undefined;
+  if (byDupr) return byDupr;
+  if (!profile.phone) return undefined;
+  const nameKey = profile.name.toLowerCase();
+  return entries.find(e => e.source === 'SIGNUP' && !e.userId && e.phone === profile.phone
+    && (e.name.toLowerCase() === nameKey || store.canEdit(e, editKeys.get(e.id))));
+}
+
+// POST /public/signups/:token/entries/me - signed-in player enrols with their profile { paymentStatus, utr? }
+publicSignupRoutes.post('/:token/entries/me', publicAction(async (sheet, req, res, user) => {
+  if (!user) return res.status(401).json({ error: 'Sign in to enrol with your player profile' });
+  const profile = profiles.get(user.id);
+  if (!profile) return res.status(400).json({ error: 'Set up your player profile first' });
+  if (!requireOpen(sheet, res)) return;
+  if (sheet.duprRequired && !profile.duprId) {
+    return res.status(400).json({ error: 'This is a DUPR game — add your DUPR ID to your player profile to enrol' });
+  }
+  const parsed = validateEntryInput({ paymentStatus: req.body?.paymentStatus, utr: req.body?.utr }, { partial: true });
+  if (!parsed.ok) return sendError(res, parsed);
+  const editKeys = parseEditKeys(req.headers['x-edit-keys']);
+  const result = await store.addEntry(sheet.eventId, {
+    name: profile.name,
+    phone: profile.phone,
+    paymentStatus: parsed.value.paymentStatus ?? 'UNPAID',
+    utr: parsed.value.utr ?? null,
+    duprId: profile.duprId || null,
+  }, { userId: user.id, takeOverId: findOwnEarlierRow(sheet, profile, editKeys)?.id });
+  if (!result.ok) return sendError(res, result);
+  const view = await publicView(sheet, editKeys, user);
+  res.status(201).json({ entryId: result.value.entry.id, ...view });
+}));
+
+// PATCH /public/signups/:token/entries/:entryId - edit own enrolment (X-Edit-Key or signed in)
+publicSignupRoutes.patch('/:token/entries/:entryId', publicAction(async (sheet, req, res, user) => {
   const entry = store.getEntry(sheet.eventId, req.params.entryId);
   if (!entry) return res.status(404).json({ error: 'Enrolment not found' });
-  if (!store.canEdit(entry, req.headers['x-edit-key'] as string | undefined)) {
+  if (!ownsEntry(entry, req.headers['x-edit-key'] as string | undefined, user)) {
     return res.status(403).json({ error: 'You can only change enrolments made from this device' });
   }
   if (!requireOpen(sheet, res)) return;
-  const parsed = validateEntryInput(req.body, { partial: true, statuses: SIGNUP_PAYMENT_STATUSES });
+  const parsed = validateEntryInput(req.body, {
+    partial: true, statuses: SIGNUP_PAYMENT_STATUSES, phoneOptional: !!entry.userId,
+  });
   if (!parsed.ok) return sendError(res, parsed);
+  // A signed-in player's DUPR ID comes from their profile, not from this form.
+  if (entry.userId) delete parsed.value.duprId;
+  else if (sheet.duprRequired && parsed.value.duprId !== undefined && !parsed.value.duprId) {
+    return res.status(400).json({ error: DUPR_REQUIRED_ERROR });
+  }
   // Pay at venue is the organiser's call: it can be kept, not chosen.
   if (parsed.value.paymentStatus === 'PAY_AT_VENUE' && entry.paymentStatus !== 'PAY_AT_VENUE') {
     return res.status(400).json({ error: 'Only the organiser can set Pay at venue' });
   }
   const result = await store.updateEntry(sheet.eventId, entry.id, parsed.value);
   if (!result.ok) return sendError(res, result);
-  res.json(await publicView(sheet, parseEditKeys(req.headers['x-edit-keys'])));
+  res.json(await publicView(sheet, parseEditKeys(req.headers['x-edit-keys']), user));
 }));
 
-// DELETE /public/signups/:token/entries/:entryId - withdraw own enrolment (X-Edit-Key)
-publicSignupRoutes.delete('/:token/entries/:entryId', publicAction(async (sheet, req, res) => {
+// DELETE /public/signups/:token/entries/:entryId - withdraw own enrolment (X-Edit-Key or signed in)
+publicSignupRoutes.delete('/:token/entries/:entryId', publicAction(async (sheet, req, res, user) => {
   const entry = store.getEntry(sheet.eventId, req.params.entryId);
   if (!entry) return res.status(404).json({ error: 'Enrolment not found' });
-  if (!store.canEdit(entry, req.headers['x-edit-key'] as string | undefined)) {
+  if (!ownsEntry(entry, req.headers['x-edit-key'] as string | undefined, user)) {
     return res.status(403).json({ error: 'You can only change enrolments made from this device' });
   }
   if (!requireOpen(sheet, res)) return;
   await store.removeEntry(sheet.eventId, entry.id);
-  res.json(await publicView(sheet, parseEditKeys(req.headers['x-edit-keys'])));
+  res.json(await publicView(sheet, parseEditKeys(req.headers['x-edit-keys']), user));
 }));

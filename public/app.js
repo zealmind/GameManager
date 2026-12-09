@@ -6486,7 +6486,7 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
     function renderForm() {
         const sheet = data.sheet || {
             title: event.name, date: '', time: '', endTime: '', venue: '', city: event.city || '',
-            details: '', fee: '', paymentInfo: '', hasPaymentQr: false, capacity: null, openSetting: true,
+            details: '', fee: '', paymentInfo: '', hasPaymentQr: false, capacity: null, openSetting: true, duprRequired: false,
         };
         const qrPreview = pendingQr === undefined ? (sheet.hasPaymentQr ? signupQrUrl(sheet) : '') : (pendingQr || '');
         body.innerHTML = `
@@ -6536,6 +6536,7 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                     <input id="su-payinfo" name="paymentInfo" maxlength="300" autocomplete="off" autocapitalize="none" spellcheck="false"
                         value="${escapeHtml(upiIdForForm(sheet.paymentInfo))}" placeholder="e.g. name@okhdfcbank">
                     <p class="share-refresh-hint">Players see it under the QR code with a Copy button. Put the amount in Fee; it is shown large above the QR code.</p></div>
+                <label class="signup-check"><input type="checkbox" name="duprRequired" ${sheet.duprRequired ? 'checked' : ''}> DUPR game — players must give their DUPR ID to enrol</label>
                 ${data.sheet ? `<label class="signup-check"><input type="checkbox" name="open" ${sheet.openSetting ? 'checked' : ''}> Accepting signups</label>` : ''}
                 <div id="su-form-error" class="auth-error hidden"></div>
                 <div class="share-modal-actions">
@@ -6604,6 +6605,7 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                 fee: fd.get('fee') || '',
                 capacity: fd.get('capacity') === '' ? null : Number(fd.get('capacity')),
                 paymentInfo: String(fd.get('paymentInfo') || '').replace(/\s/g, ''),
+                duprRequired: fd.get('duprRequired') === 'on',
             };
             if (data.sheet) payload.open = fd.get('open') === 'on';
             if (pendingQr !== undefined) payload.paymentQr = pendingQr;
@@ -6650,8 +6652,11 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
             if (el.type === 'checkbox') el.checked = v === 'on';
             else el.value = v;
         }
-        const openEl = form.elements.open;
-        if (openEl && !fd.has('open')) openEl.checked = false;
+        // Unchecked boxes are missing from the form data.
+        for (const name of ['open', 'duprRequired']) {
+            const el = form.elements[name];
+            if (el && !fd.has(name)) el.checked = false;
+        }
         autoGrowTextarea(form.elements.details); // refit to the restored text
     }
 
@@ -6675,7 +6680,13 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                     <div class="signup-entry-name">${escapeHtml(e.name)}${e.inEvent && !e.addedByOrganizer ? ' <span class="signup-tag">In event</span>' : ''}</div>
                     ${e.addedByOrganizer
                         ? '<span class="signup-entry-source">Added on event page</span>'
-                        : `<a class="signup-entry-phone" href="tel:${escapeHtml(e.phone)}">${escapeHtml(e.phone)}</a>`}
+                        : e.phone
+                            ? `<a class="signup-entry-phone" href="tel:${escapeHtml(e.phone)}">${escapeHtml(e.phone)}</a>`
+                            : e.email ? `<a class="signup-entry-phone" href="mailto:${escapeHtml(e.email)}">${escapeHtml(e.email)}</a>` : ''}
+                    ${e.signedIn || e.duprId || sheet.duprRequired ? `<div class="signup-entry-source">${[
+                        e.signedIn ? 'Player profile' : '',
+                        e.duprId ? `DUPR ${escapeHtml(e.duprId)}` : (sheet.duprRequired ? '<span class="signup-entry-warn">No DUPR ID</span>' : ''),
+                    ].filter(Boolean).join(' · ')}</div>` : ''}
                     ${e.utr ? `<div class="signup-entry-utr" title="UPI transaction ID given by the player">UPI ref ${escapeHtml(e.utr)}</div>` : ''}
                 </div>
                 <select class="signup-pay-select signup-pay-${e.paymentStatus}" data-entry-id="${e.id}" aria-label="Payment status for ${escapeHtml(e.name)}">
@@ -6688,7 +6699,7 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
         body.innerHTML = `
             <div class="signup-summary-card">
                 <div class="signup-summary-title">${escapeHtml(sheet.title)}</div>
-                <div class="text-muted signup-summary-meta">${escapeHtml([when, sheet.format, sheet.fee].filter(Boolean).join(' · ') || 'No date or time set')}</div>
+                <div class="text-muted signup-summary-meta">${escapeHtml([when, sheet.format, sheet.duprRequired && 'DUPR game', sheet.fee].filter(Boolean).join(' · ') || 'No date or time set')}</div>
                 <div class="signup-status ${sheet.open ? 'is-open' : 'is-closed'}">${sheet.open ? 'Accepting signups' : escapeHtml(sheet.closedReason || 'Closed')}</div>
                 <button type="button" class="btn btn-secondary btn-sm" id="su-edit">Edit details</button>
             </div>

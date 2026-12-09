@@ -2,6 +2,8 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { Database } from '../storage/Database';
 import { SignupStore } from '../storage/SignupStore';
+import { PlayerProfileStore } from '../storage/PlayerProfileStore';
+import { validateProfileInput } from '../models/PlayerProfile';
 import { signJwt } from '../middleware/auth';
 import { maskPhone, normalizePhone, validateEntryInput, validateSheetInput } from '../models/SignupSheet';
 import app from '../server';
@@ -45,6 +47,18 @@ describe('Signup sheet validation', () => {
     expect(validateSheetInput({ city: 'x'.repeat(61) }).ok).toBe(false);
   });
 
+  it('validates a player profile', () => {
+    expect(validateProfileInput({ name: ' Raja  K ', phone: '', duprId: ' abc 123 ' })).toEqual({
+      ok: true, value: { name: 'Raja K', phone: '', duprId: 'ABC123' },
+    });
+    expect(validateProfileInput({ name: 'Raja', phone: '+91 98765 43210' })).toEqual({
+      ok: true, value: { name: 'Raja', phone: '+919876543210', duprId: '' },
+    });
+    expect(validateProfileInput({ name: '' }).ok).toBe(false);
+    expect(validateProfileInput({ name: 'Raja', phone: '123' }).ok).toBe(false);
+    expect(validateProfileInput({ name: 'Raja', duprId: 'ab' }).ok).toBe(false);
+  });
+
   it('accepts only a valid UPI ID, or nothing', () => {
     expect(validateSheetInput({ paymentInfo: ' asha.k@okhdfcbank ' })).toEqual({ ok: true, value: { paymentInfo: 'asha.k@okhdfcbank' } });
     expect(validateSheetInput({ paymentInfo: '9876543210@ybl' }).ok).toBe(true);
@@ -85,6 +99,7 @@ describe('Signup sheet API', () => {
   beforeEach(async () => {
     await db.clear();
     SignupStore.getInstance().reset();
+    PlayerProfileStore.getInstance().reset();
     ownerId = (await db.createUser(`owner-${Date.now()}@test.local`, 'Owner', 'local')).id;
     ownerToken = signJwt(ownerId);
     const event = await db.createEvent('Saturday Social', 6, 3, ownerId);
@@ -167,6 +182,176 @@ describe('Signup sheet API', () => {
     // organiser sees full phone numbers
     const ownerView = await call('GET', `/events/${eventId}/signup`, undefined, owner());
     expect(ownerView.json.entries[0]).toMatchObject({ name: 'Ben', phone: '9123456789' });
+  });
+
+  describe('player profiles', () => {
+    let playerAuth: Record<string, string>;
+    let otherAuth: Record<string, string>;
+
+    beforeEach(async () => {
+      const player = await db.createUser(`player-${Date.now()}@test.local`, 'Raja Google', 'google');
+      playerAuth = { Authorization: `Bearer ${signJwt(player.id)}` };
+      const other = await db.createUser(`other-${Date.now()}@test.local`, 'Other', 'google');
+      otherAuth = { Authorization: `Bearer ${signJwt(other.id)}` };
+    });
+
+    it('lets a signed-in player keep a profile', async () => {
+      expect((await call('GET', '/me/profile')).status).toBe(401);
+      const first = await call('GET', '/me/profile', undefined, playerAuth);
+      expect(first.json).toMatchObject({ accountName: 'Raja Google', profile: null });
+
+      expect((await call('PUT', '/me/profile', { name: 'Raja', duprId: 'x' }, playerAuth)).status).toBe(400);
+      const saved = await call('PUT', '/me/profile', { name: 'Raja', duprId: 'abc123' }, playerAuth);
+      expect(saved.status).toBe(200);
+      expect(saved.json.profile).toEqual({ name: 'Raja', phone: '', duprId: 'ABC123' });
+    });
+
+    it('enrols a signed-in player in one step, manageable from any device', async () => {
+      const token = await createSheet();
+      expect((await call('POST', `/public/signups/${token}/entries/me`, {})).status).toBe(401);
+      expect((await call('POST', `/public/signups/${token}/entries/me`, {}, playerAuth)).status).toBe(400); // no profile yet
+
+      await call('PUT', '/me/profile', { name: 'Raja', duprId: 'ABC123' }, playerAuth);
+      const view = await call('GET', `/public/signups/${token}`, undefined, playerAuth);
+      expect(view.json.me).toMatchObject({ signedIn: true, profile: { name: 'Raja' }, enrolledEntryId: null });
+
+      const enrolled = await call('POST', `/public/signups/${token}/entries/me`, { paymentStatus: 'PAID' }, playerAuth);
+      expect(enrolled.status).toBe(201);
+      const id = enrolled.json.entryId as string;
+      expect(enrolled.json.entries[0]).toMatchObject({ name: 'Raja', phone: '', paymentStatus: 'PAID', mine: true });
+      expect(enrolled.json.me.enrolledEntryId).toBe(id);
+
+      // Once per sheet, and no enrolling other people while signed in.
+      expect((await call('POST', `/public/signups/${token}/entries/me`, {}, playerAuth)).status).toBe(409);
+      expect((await call('POST', `/public/signups/${token}/entries`, { name: 'Friend', phone: '9000000009' }, playerAuth)).status).toBe(403);
+
+      // No edit key needed: the sign-in is enough. Phone may stay empty.
+      const edited = await call('PATCH', `/public/signups/${token}/entries/${id}`, { name: 'Raja', phone: '', paymentStatus: 'UNPAID' }, playerAuth);
+      expect(edited.status).toBe(200);
+      expect(edited.json.entries[0]).toMatchObject({ mine: true, paymentStatus: 'UNPAID' });
+
+      // Someone else cannot touch it; guests see it as not theirs.
+      expect((await call('PATCH', `/public/signups/${token}/entries/${id}`, { paymentStatus: 'PAID' }, otherAuth)).status).toBe(403);
+      expect((await call('GET', `/public/signups/${token}`)).json.entries[0].mine).toBe(false);
+
+      // Profile changes carry onto the enrolment.
+      await call('PUT', '/me/profile', { name: 'Raja K', phone: '9876543210', duprId: 'ABC123' }, playerAuth);
+      const owner1 = await call('GET', `/events/${eventId}/signup`, undefined, owner());
+      expect(owner1.json.entries[0]).toMatchObject({
+        name: 'Raja K', phone: '9876543210', signedIn: true, duprId: 'ABC123', email: expect.stringContaining('player-'),
+      });
+
+      const withdrawn = await call('DELETE', `/public/signups/${token}/entries/${id}`, undefined, playerAuth);
+      expect(withdrawn.json.entries).toEqual([]);
+    });
+
+    it('blocks a DUPR ID already on another profile', async () => {
+      expect((await call('PUT', '/me/profile', { name: 'Raja', duprId: 'ABC123' }, playerAuth)).status).toBe(200);
+      const taken = await call('PUT', '/me/profile', { name: 'Other', duprId: 'abc123' }, otherAuth);
+      expect(taken.status).toBe(409);
+      expect(taken.json.error).toMatch(/already on another player profile/);
+      // Saving your own profile again with your own DUPR ID is fine.
+      expect((await call('PUT', '/me/profile', { name: 'Raja K', duprId: 'ABC123' }, playerAuth)).status).toBe(200);
+    });
+
+    it('takes over an earlier guest enrolment with the same phone instead of adding a second row', async () => {
+      const token = await createSheet();
+      const guest = await call('POST', `/public/signups/${token}/entries`,
+        { name: 'Raj', phone: '9876543210', paymentStatus: 'PAID', utr: '412345678901' });
+      const guestKeys = { 'X-Edit-Keys': `${guest.json.entryId}:${guest.json.editKey}` };
+      // Same phone, different name, and not from that device: a separate row is not taken over.
+      const stranger = await call('POST', `/public/signups/${token}/entries`, { name: 'Somebody', phone: '9123456789' });
+
+      await call('PUT', '/me/profile', { name: 'Raja', phone: '9876543210' }, playerAuth);
+      await call('PUT', '/me/profile', { name: 'Other', phone: '9123456789' }, otherAuth);
+
+      // Same device as the guest enrolment: taken over, keeping the Paid mark and transaction ID.
+      const mine = await call('POST', `/public/signups/${token}/entries/me`, {}, { ...playerAuth, ...guestKeys });
+      expect(mine.status).toBe(201);
+      const names = mine.json.entries.map((e: any) => e.name).sort();
+      expect(names).toEqual(['Raja', 'Somebody']);
+      expect(mine.json.entries.find((e: any) => e.name === 'Raja')).toMatchObject({
+        mine: true, paymentStatus: 'PAID', utr: '412345678901',
+      });
+
+      // Phone alone (other name, other device) is not proof: Other gets their own row.
+      const other = await call('POST', `/public/signups/${token}/entries/me`, {}, otherAuth);
+      expect(other.status).toBe(201);
+      expect(other.json.entries.map((e: any) => e.name).sort()).toEqual(['Other', 'Raja', 'Somebody']);
+      expect(stranger.status).toBe(201);
+    });
+
+    it('takes over the organiser\'s row for a player with the same DUPR ID', async () => {
+      const token = await createSheet();
+      const p = await db.createPlayer('Raja Kumar', ownerId, 'ABC123');
+      const event = db.getEvent(eventId)!;
+      event.addPlayer(p);
+      await db.persistEvent(eventId);
+      expect((await call('GET', `/public/signups/${token}`)).json.entries.map((e: any) => e.name)).toEqual(['Raja Kumar']);
+
+      await call('PUT', '/me/profile', { name: 'Raja', duprId: 'abc123' }, playerAuth);
+      const r = await call('POST', `/public/signups/${token}/entries/me`, {}, playerAuth);
+      expect(r.status).toBe(201);
+      expect(r.json.entries).toEqual([expect.objectContaining({ name: 'Raja', mine: true, addedByOrganizer: false })]);
+      // Still linked to the event player, so it stays a single row on the next sync.
+      const ownerView = await call('GET', `/events/${eventId}/signup`, undefined, owner());
+      expect(ownerView.json.entries).toHaveLength(1);
+    });
+
+    it('requires a DUPR ID from everyone on a DUPR game sheet', async () => {
+      const token = await createSheet({ duprRequired: true });
+      expect((await call('GET', `/public/signups/${token}`)).json.sheet.duprRequired).toBe(true);
+
+      // Guests must type one; it is stored uppercased, and one DUPR ID holds one spot.
+      const none = await call('POST', `/public/signups/${token}/entries`, { name: 'Asha', phone: '9876543210' });
+      expect(none.status).toBe(400);
+      expect(none.json.error).toMatch(/DUPR game/);
+      expect((await call('POST', `/public/signups/${token}/entries`,
+        { name: 'Asha', phone: '9876543210', duprId: 'x1' })).status).toBe(400);
+      const asha = await call('POST', `/public/signups/${token}/entries`, { name: 'Asha', phone: '9876543210', duprId: 'ash 123' });
+      expect(asha.status).toBe(201);
+      expect(asha.json.entries[0]).toMatchObject({ duprId: 'ASH123', mine: true });
+      expect((await call('POST', `/public/signups/${token}/entries`,
+        { name: 'Ben', phone: '9123456789', duprId: 'ASH123' })).status).toBe(409);
+
+      // A guest cannot clear it later.
+      const aKeys = { 'X-Edit-Key': asha.json.editKey };
+      expect((await call('PATCH', `/public/signups/${token}/entries/${asha.json.entryId}`, { duprId: '' }, aKeys)).status).toBe(400);
+
+      // Signed-in players need it on their profile.
+      await call('PUT', '/me/profile', { name: 'Raja' }, playerAuth);
+      const noDupr = await call('POST', `/public/signups/${token}/entries/me`, {}, playerAuth);
+      expect(noDupr.status).toBe(400);
+      expect(noDupr.json.error).toMatch(/add your DUPR ID to your player profile/);
+      await call('PUT', '/me/profile', { name: 'Raja', duprId: 'raj999' }, playerAuth);
+      expect((await call('POST', `/public/signups/${token}/entries/me`, {}, playerAuth)).status).toBe(201);
+
+      // While enrolled in an open DUPR game, the profile keeps its DUPR ID; changes carry over.
+      expect((await call('PUT', '/me/profile', { name: 'Raja' }, playerAuth)).status).toBe(409);
+      await call('PUT', '/me/profile', { name: 'Raja', duprId: 'RAJ100' }, playerAuth);
+      const ownerView = await call('GET', `/events/${eventId}/signup`, undefined, owner());
+      expect(ownerView.json.entries.map((e: any) => e.duprId).sort()).toEqual(['ASH123', 'RAJ100']);
+    });
+
+    it('keeps DUPR ID optional on other sheets', async () => {
+      const token = await createSheet();
+      expect((await call('GET', `/public/signups/${token}`)).json.sheet.duprRequired).toBe(false);
+      expect((await call('POST', `/public/signups/${token}/entries`, { name: 'Asha', phone: '9876543210' })).status).toBe(201);
+      await call('PUT', '/me/profile', { name: 'Raja' }, playerAuth);
+      expect((await call('POST', `/public/signups/${token}/entries/me`, {}, playerAuth)).status).toBe(201);
+    });
+
+    it('matches event players by DUPR ID when adding enrolments', async () => {
+      const existing = await db.createPlayer('Raja Kumar', ownerId, 'ABC123');
+      const token = await createSheet();
+      await call('PUT', '/me/profile', { name: 'Raja', duprId: 'abc123' }, playerAuth);
+      await call('POST', `/public/signups/${token}/entries/me`, { paymentStatus: 'PAID' }, playerAuth);
+
+      const r = await call('POST', `/events/${eventId}/signup/import`, {}, owner());
+      expect(r.status).toBe(200);
+      expect(r.json.added).toEqual(['Raja Kumar']);
+      expect(db.getPlayersByOwner(ownerId).map(p => p.id)).toEqual([existing.id]);
+    });
   });
 
   it('keeps the optional transaction ID between payer and organiser', async () => {

@@ -6,6 +6,7 @@ import gameRoutes from './routes/gameRoutes';
 import authRoutes from './routes/authRoutes';
 import kocRoutes from './routes/kocRoutes';
 import signupRoutes, { publicSignupRoutes } from './routes/signupRoutes';
+import profileRoutes from './routes/profileRoutes';
 import leaderboardRoutes from './routes/leaderboardRoutes';
 import importRoutes from './routes/importRoutes';
 import leaderboardReviewRoutes from './routes/leaderboardReviewRoutes';
@@ -39,8 +40,11 @@ app.get('/share/:token', (req, res) => {
   }
 });
 
-// Public signup sheet (no login)
+// Public signup sheet (no login; signed-in players can enrol with their profile)
 app.use('/public/signups', publicSignupRoutes);
+
+// A signed-in player's own profile
+app.use('/me/profile', profileRoutes);
 
 // Public leaderboard across all events (no login)
 app.use('/public/leaderboard', leaderboardRoutes);
