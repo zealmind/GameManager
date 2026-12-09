@@ -10,6 +10,7 @@ import profileRoutes from './routes/profileRoutes';
 import leaderboardRoutes from './routes/leaderboardRoutes';
 import importRoutes from './routes/importRoutes';
 import leaderboardReviewRoutes from './routes/leaderboardReviewRoutes';
+import { myOrganizerRoutes, organizerAdminRoutes } from './routes/organizerRoutes';
 import path from 'node:path';
 
 import { Database } from './storage/Database';
@@ -43,8 +44,12 @@ app.get('/share/:token', (req, res) => {
 // Public signup sheet (no login; signed-in players can enrol with their profile)
 app.use('/public/signups', publicSignupRoutes);
 
-// A signed-in player's own profile
+// A signed-in player's own profile, and their request to become an organiser
 app.use('/me/profile', profileRoutes);
+app.use('/me/organizer', myOrganizerRoutes);
+
+// Super user: approve organiser requests
+app.use('/admin/organizers', organizerAdminRoutes);
 
 // Public leaderboard across all events (no login)
 app.use('/public/leaderboard', leaderboardRoutes);
@@ -73,7 +78,6 @@ app.get('/api', (req, res) => {
         register: 'POST /auth/register',
         login: 'POST /auth/login',
         me: 'GET /auth/me',
-        github: 'GET /auth/github',
         google: 'GET /auth/google'
       },
       events: {

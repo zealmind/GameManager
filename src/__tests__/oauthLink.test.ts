@@ -40,7 +40,7 @@ describe('Google sign-in account linking', () => {
 
   /** Run the sign-in round trip; returns the signed-in user id, or the error response. */
   async function signInWithGoogle(): Promise<{ status: number; userId?: string; text?: string }> {
-    const start = await realFetch(`${base}/auth/google?redirect_to=/player.html`, { redirect: 'manual' });
+    const start = await realFetch(`${base}/auth/google?redirect_to=/`, { redirect: 'manual' });
     const state = new URL(start.headers.get('location')!).searchParams.get('state')!;
     const cb = await realFetch(`${base}/auth/google/callback?code=c&state=${state}`, { redirect: 'manual' });
     if (cb.status !== 302) return { status: cb.status, text: await cb.text() };

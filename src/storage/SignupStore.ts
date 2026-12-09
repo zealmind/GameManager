@@ -396,6 +396,22 @@ export class SignupStore {
     return { ok: true, value: next };
   }
 
+  listSheets(): SignupSheet[] {
+    return Array.from(this.sheets.values());
+  }
+
+  /** Every enrolment of this signed-in player, with its sheet and place in the list. */
+  listUserEntries(userId: string): Array<{ sheet: SignupSheet; entry: SignupEntry & { waitlisted: boolean } }> {
+    const out: Array<{ sheet: SignupSheet; entry: SignupEntry & { waitlisted: boolean } }> = [];
+    for (const [eventId, map] of this.entries) {
+      const sheet = this.sheets.get(eventId);
+      if (!sheet || !Array.from(map.values()).some(e => e.userId === userId)) continue;
+      const entry = this.listEntries(eventId).find(e => e.userId === userId);
+      if (entry) out.push({ sheet, entry });
+    }
+    return out;
+  }
+
   /** Sheets where this signed-in player is enrolled and a DUPR ID is required. */
   duprSheetsOfUser(userId: string): SignupSheet[] {
     const out: SignupSheet[] = [];

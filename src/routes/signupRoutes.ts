@@ -306,7 +306,9 @@ async function publicView(sheet: SignupSheet, editKeys: Map<string, string>, use
       ? {
         signedIn: true,
         email: user.email,
-        profile: profile ? { name: profile.name, phone: profile.phone, duprId: profile.duprId } : null,
+        profile: profile
+          ? { name: profile.name, phone: profile.phone, duprId: profile.duprId }
+          : { name: user.name, phone: '', duprId: '' },
         enrolledEntryId: store.findEntryByUser(sheet.eventId, user.id)?.id ?? null,
       }
       : { signedIn: false },
@@ -352,8 +354,8 @@ publicSignupRoutes.get('/:token/qr', publicAction(async (sheet, _req, res) => {
 
 // POST /public/signups/:token/entries - enrol { name, phone, paymentStatus }
 publicSignupRoutes.post('/:token/entries', publicAction(async (sheet, req, res, user) => {
-  // Players with a profile enrol only themselves, through /entries/me.
-  if (user && profiles.get(user.id)) {
+  // Signed-in players enrol only themselves, through /entries/me.
+  if (user) {
     return res.status(403).json({ error: 'You are signed in — use Enrol me to enrol yourself' });
   }
   if (!requireOpen(sheet, res)) return;
@@ -397,9 +399,10 @@ function findOwnEarlierRow(sheet: SignupSheet, profile: PlayerProfile, editKeys:
 // POST /public/signups/:token/entries/me - signed-in player enrols with their profile { paymentStatus, utr? }
 publicSignupRoutes.post('/:token/entries/me', publicAction(async (sheet, req, res, user) => {
   if (!user) return res.status(401).json({ error: 'Sign in to enrol with your player profile' });
-  const profile = profiles.get(user.id);
-  if (!profile) return res.status(400).json({ error: 'Set up your player profile first' });
   if (!requireOpen(sheet, res)) return;
+  // Every account is a player: without saved details, the account name is used.
+  const profile = profiles.get(user.id)
+    ?? await profiles.save(user.id, user.email, { name: user.name, phone: '', duprId: '' });
   if (sheet.duprRequired && !profile.duprId) {
     return res.status(400).json({ error: 'This is a DUPR game — add your DUPR ID to your player profile to enrol' });
   }

@@ -489,6 +489,7 @@ function renderSuperUserBar(user) {
             </label>
             ${user.isSuperUser ? `
             <div class="super-user-actions">
+                <button class="btn btn-secondary btn-sm" id="organizer-requests-btn">Organiser requests <span class="review-count" id="organizer-pending-count"></span></button>
                 <button class="btn btn-secondary btn-sm" id="leaderboard-review-btn">Leaderboard approvals <span class="review-count" id="review-pending-count"></span></button>
                 <button class="btn btn-secondary btn-sm" id="import-results-btn">Import results (DUPR sheet)</button>
             </div>` : ''}
@@ -558,6 +559,11 @@ async function wireSuperUserBar(user) {
     if (exitBtn) exitBtn.addEventListener('click', exitActAs);
     if (user.impersonator) loadActAsStats(user.id);
     document.getElementById('import-results-btn')?.addEventListener('click', openImportResultsModal);
+    const organizerBtn = document.getElementById('organizer-requests-btn');
+    if (organizerBtn) {
+        organizerBtn.addEventListener('click', openOrganizerRequestsModal);
+        refreshPendingOrganizerCount();
+    }
     const reviewBtn = document.getElementById('leaderboard-review-btn');
     if (reviewBtn) {
         reviewBtn.addEventListener('click', () => openLeaderboardReviewModal());
@@ -1205,6 +1211,8 @@ function switchView(view) {
     } else if (view === 'events') {
         renderEvents();
     } else if (view === 'players') {
+        // The player directory is for organisers.
+        if (currentUser && !currentUser.canOrganize) return switchView('dashboard');
         renderPlayers();
     }
 }
@@ -1431,6 +1439,18 @@ async function finishWelcomeReady(access, videoPlayBlocked) {
 
     clearWelcomeError();
     await checkAuthState();
+
+    // Sent here from a signup sheet: skip the welcome screen.
+    if (readSignupReturn()) {
+        if (isLoggedIn()) {
+            dismissWelcomeScreen();
+            if (await resumeSignupReturn()) return;
+        } else {
+            btn.classList.add('hidden');
+            showLoginModal();
+            return;
+        }
+    }
     if (videoPlayBlocked && btn.textContent === 'Enter Site') {
         btn.textContent = '▶ Play & Enter';
     }
@@ -1571,21 +1591,52 @@ async function showLoginModal() {
                     <label>Password</label>
                     <input type="password" id="signup-password" required placeholder="At least 6 characters">
                 </div>
+                <div class="form-group">
+                    <label for="signup-phone">Phone number <span class="text-muted signup-need">(optional)</span></label>
+                    <input type="tel" id="signup-phone" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="e.g. 98765 43210">
+                </div>
+                <div class="form-group">
+                    <label for="signup-dupr">DUPR ID <span class="text-muted signup-need">(optional)</span></label>
+                    <input type="text" id="signup-dupr" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" placeholder="e.g. 9XQ4LK">
+                </div>
+                <label class="signup-check auth-organizer-check"><input type="checkbox" id="signup-organizer"> I want to organise events</label>
+                <p class="auth-hint" id="signup-organizer-hint">Everyone can enrol and play. To create and run events, tick this: a super user checks your email, phone and DUPR ID, then approves you.</p>
                 <button type="submit" class="btn btn-primary">Sign Up</button>
             </form>
             <div class="auth-divider"><span>or</span></div>
             <div class="social-login">
-                <button class="btn btn-social btn-github" id="btn-github-login">
-                    <span class="social-icon">&#128187;</span> Continue with GitHub
-                </button>
                 <button class="btn btn-social btn-google" id="btn-google-login">
                     <span class="social-icon">&#127758;</span> Continue with Google
                 </button>
             </div>
+            <p class="auth-hint auth-hint-center">Signed in with Google? You can request organiser access from your dashboard.</p>
             <div id="auth-error" class="auth-error hidden"></div>
         </div>
     `;
     document.body.appendChild(overlay);
+
+    // Came from a signup sheet: say why they are signing in, and offer the way back.
+    const signupReturn = readSignupReturn();
+    if (signupReturn) {
+        const note = document.createElement('p');
+        note.className = 'auth-hint';
+        note.textContent = 'Sign in to continue to the event signup.';
+        overlay.querySelector('.auth-tabs').before(note);
+        const back = document.createElement('a');
+        back.className = 'auth-back-link';
+        back.href = signupReturn.next;
+        back.textContent = '← Back to signup sheet';
+        back.addEventListener('click', () => clearSignupReturn());
+        overlay.querySelector('.modal').append(back);
+    }
+
+    // Asking to organise makes phone and DUPR ID required.
+    const organizerBox = document.getElementById('signup-organizer');
+    organizerBox.addEventListener('change', () => {
+        overlay.querySelectorAll('.signup-need').forEach(el => { el.textContent = organizerBox.checked ? '(required)' : '(optional)'; });
+        document.getElementById('signup-phone').required = organizerBox.checked;
+        document.getElementById('signup-dupr').required = organizerBox.checked;
+    });
 
     const authError = document.getElementById('auth-error');
     const loginForm = document.getElementById('login-form');
@@ -1599,6 +1650,7 @@ async function showLoginModal() {
         return;
     }
 
+    // OAuth returns to this page; the pending signup sheet (if any) is kept in sessionStorage.
     loginForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         authError.classList.add('hidden');
@@ -1613,6 +1665,7 @@ async function showLoginModal() {
             setUser(res.user);
             closeLoginModal();
             dismissWelcomeScreen();
+            if (await resumeSignupReturn()) return;
             switchView('dashboard');
             showToast('Welcome back!');
         } catch (err) {
@@ -1627,25 +1680,31 @@ async function showLoginModal() {
         const name = document.getElementById('signup-name').value;
         const email = document.getElementById('signup-email').value;
         const password = document.getElementById('signup-password').value;
+        const phone = document.getElementById('signup-phone').value.trim();
+        const duprId = cleanDuprIdInput(document.getElementById('signup-dupr').value);
+        const requestOrganizer = document.getElementById('signup-organizer').checked;
+        const problem = playerDetailsProblem({ phone, duprId, required: requestOrganizer });
+        if (problem) {
+            authError.textContent = requestOrganizer ? `${problem} To organise events we need your phone and DUPR ID.` : problem;
+            authError.classList.remove('hidden');
+            return;
+        }
         try {
             const res = await api(`${API_BASE}/auth/register`, {
                 method: 'POST',
-                body: JSON.stringify({ name, email, password })
+                body: JSON.stringify({ name, email, password, phone, duprId, requestOrganizer })
             });
             localStorage.setItem('gm_token', res.token);
             setUser(res.user);
             closeLoginModal();
             dismissWelcomeScreen();
+            if (await resumeSignupReturn()) return;
             switchView('dashboard');
-            showToast('Account created!');
+            showToast(requestOrganizer ? 'Account created — organiser request sent for approval' : 'Account created!');
         } catch (err) {
             authError.textContent = err.message;
             authError.classList.remove('hidden');
         }
-    });
-
-    document.getElementById('btn-github-login').addEventListener('click', () => {
-        window.location.href = `${API_BASE}/auth/github?redirect_to=${encodeURIComponent(window.location.pathname + window.location.search)}`;
     });
 
     document.getElementById('btn-google-login').addEventListener('click', () => {
@@ -1697,6 +1756,244 @@ async function renderDashboard() {
     }
 
     const user = currentUser || { name: 'Player', email: '' };
+    setOrganizerNav(!!user.canOrganize);
+    if (!user.canOrganize) {
+        renderPlayerDashboard(user);
+        return;
+    }
+    app.innerHTML = `
+        <div class="dashboard-header">
+            <div class="user-info">
+                <div class="user-avatar">${escapeHtml(user.name.charAt(0).toUpperCase())}</div>
+                <div class="user-meta">
+                    <div class="user-name">${escapeHtml(user.name)}</div>
+                    <div class="user-email">${escapeHtml(user.email || '')}</div>
+                </div>
+            </div>
+            <div class="header-actions">
+                <button class="btn btn-secondary btn-sm" id="my-profile-btn">My profile</button>
+                <button class="btn btn-secondary btn-sm" id="logout-btn">Logout</button>
+            </div>
+        </div>
+        ${renderSuperUserBar(user)}
+        <div class="flex justify-between items-center mb-2">
+            <h2 class="card-title">My Events</h2>
+            <button class="btn btn-primary btn-sm" id="create-event-btn">+ New</button>
+        </div>
+        <div id="events-list">Loading...</div>
+    `;
+    document.getElementById('create-event-btn').addEventListener('click', openCreateEventModal);
+    document.getElementById('my-profile-btn').addEventListener('click', () => openProfileModal());
+    document.getElementById('logout-btn').addEventListener('click', () => {
+        if (confirm('Logout? You will need to sign in again to access your events and players.')) {
+            logout();
+        }
+    });
+    wireSuperUserBar(user);
+    loadEventsList();
+}
+
+// ---------- Players: everyone who signs in. Organisers also create events. ----------
+
+/** Players have no player directory; that tab is for organisers. */
+function setOrganizerNav(canOrganize) {
+    const playersBtn = document.querySelector('.nav-btn[data-view="players"]');
+    if (playersBtn) playersBtn.hidden = !canOrganize;
+}
+
+const DUPR_ID_RE = /^[A-Z0-9]{4,20}$/;
+function cleanDuprIdInput(raw) {
+    return String(raw || '').replace(/\s/g, '').toUpperCase();
+}
+
+/** Client-side check of phone / DUPR ID; the server checks again. Returns a message or ''. */
+function playerDetailsProblem({ phone, duprId, required = false, requireDupr = false }) {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (required && !digits) return 'Please enter your phone number.';
+    if (digits && (digits.length < 7 || digits.length > 15)) return 'Enter a valid phone number (7 to 15 digits).';
+    if ((required || requireDupr) && !duprId) return 'Please enter your DUPR ID.';
+    if (duprId && !DUPR_ID_RE.test(duprId)) return 'DUPR ID should be 4 to 20 letters or digits.';
+    return '';
+}
+
+// A signup sheet sends people here to sign in (or edit their profile), then back:
+// /?next=/signup.html?s=TOKEN[&profile=1][&dupr=1]. Kept in sessionStorage so it
+// survives the Google sign-in round trip.
+const SIGNUP_RETURN_KEY = 'gm_signup_return';
+
+function readSignupReturn() {
+    try { return JSON.parse(sessionStorage.getItem(SIGNUP_RETURN_KEY) || 'null'); } catch { return null; }
+}
+function clearSignupReturn() {
+    try { sessionStorage.removeItem(SIGNUP_RETURN_KEY); } catch {}
+}
+
+(function captureSignupReturn() {
+    const url = new URL(window.location.href);
+    const next = url.searchParams.get('next') || '';
+    if (!next) return;
+    // Only ever send people back to one of our signup sheets.
+    if (/^\/signup\.html\?s=[\w-]+$/.test(next)) {
+        try {
+            sessionStorage.setItem(SIGNUP_RETURN_KEY, JSON.stringify({
+                next,
+                profile: url.searchParams.get('profile') === '1',
+                dupr: url.searchParams.get('dupr') === '1',
+            }));
+        } catch {}
+    }
+    ['next', 'profile', 'dupr'].forEach(k => url.searchParams.delete(k));
+    window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+})();
+
+/**
+ * Signed in and came from a signup sheet: finish what the sheet asked for (profile,
+ * DUPR ID), then go back to it. Returns true when it took over.
+ */
+async function resumeSignupReturn() {
+    const ret = readSignupReturn();
+    if (!ret) return false;
+    const goBack = () => { clearSignupReturn(); window.location.href = ret.next; };
+    if (!ret.profile && !ret.dupr) {
+        goBack();
+        return true;
+    }
+    let profile = null;
+    try { profile = (await api(`${API_BASE}/me/profile`, { timeoutMs: 15000 })).profile; } catch {}
+    if (!ret.profile && profile && profile.duprId) {
+        goBack();
+        return true;
+    }
+    switchView('dashboard'); // something behind the dialog
+    openProfileModal({ requireDupr: ret.dupr, onDone: goBack });
+    return true;
+}
+
+/** Edit name / phone / DUPR ID. `onDone` runs after saving or cancelling (signup sheet return). */
+async function openProfileModal({ requireDupr = false, onDone = null } = {}) {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay active';
+    overlay.innerHTML = `
+        <div class="modal">
+            <div class="modal-header">
+                <div class="modal-title">My player profile</div>
+                <button class="modal-close" aria-label="Close">&times;</button>
+            </div>
+            <div class="modal-body-slot">Loading…</div>
+        </div>`;
+    document.body.appendChild(overlay);
+    const close = () => { overlay.remove(); if (onDone) onDone(); };
+    overlay.querySelector('.modal-close').addEventListener('click', close);
+    if (!onDone) closeOnBackdropClick(overlay, close);
+    const slot = overlay.querySelector('.modal-body-slot');
+
+    let data;
+    try {
+        data = await api(`${API_BASE}/me/profile`, { timeoutMs: 15000 });
+    } catch (err) {
+        slot.innerHTML = `<p class="text-danger">${escapeHtml(err.message)}</p>`;
+        return;
+    }
+    const p = data.profile || { name: data.accountName || '', phone: '', duprId: '' };
+
+    // Organiser access is asked for here (and on the sign-up form), not advertised elsewhere.
+    const me = currentUser || {};
+    const orgStatus = me.organizerStatus || 'NONE';
+    const canAsk = !me.canOrganize && !me.impersonator && orgStatus !== 'PENDING';
+    let rejectNote = '';
+    if (orgStatus === 'REJECTED') {
+        try { rejectNote = (await api(`${API_BASE}/me/organizer`)).note || ''; } catch {}
+    }
+    const organizerHtml = me.canOrganize ? ''
+        : orgStatus === 'PENDING'
+            ? '<p class="auth-hint profile-org-status">Organiser access requested — waiting for a super user to approve it.</p>'
+            : canAsk ? `
+                <label class="signup-check auth-organizer-check"><input type="checkbox" id="pf-organizer">
+                    ${orgStatus === 'REJECTED' ? 'Ask again to organise events' : 'I want to organise events'}</label>
+                <p class="auth-hint">${orgStatus === 'REJECTED'
+                    ? `Your earlier request was not approved${rejectNote ? `: ${escapeHtml(rejectNote)}` : '.'} `
+                    : ''}A super user checks your email, phone and DUPR ID before approving.</p>` : '';
+
+    slot.innerHTML = `
+        ${requireDupr ? '<div class="auth-context">The event you are enrolling in is a DUPR game: please add your DUPR ID.</div>' : ''}
+        <form id="profile-form" novalidate>
+            <div class="form-group"><label for="pf-name">Name</label>
+                <input id="pf-name" name="name" maxlength="60" autocomplete="name" required value="${escapeHtml(p.name)}"></div>
+            <div class="form-group"><label for="pf-phone">Phone number <span class="text-muted">(optional)</span></label>
+                <input id="pf-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" value="${escapeHtml(p.phone)}"></div>
+            <div class="form-group"><label for="pf-dupr">DUPR ID ${requireDupr ? '' : '<span class="text-muted">(optional)</span>'}</label>
+                <input id="pf-dupr" name="duprId" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20"
+                    value="${escapeHtml(p.duprId)}" placeholder="e.g. 9XQ4LK"></div>
+            <p class="auth-hint">Email: ${escapeHtml(data.email)}</p>
+            ${organizerHtml}
+            <div id="pf-error" class="auth-error hidden"></div>
+            <div class="share-modal-actions profile-actions">
+                <button type="button" class="btn btn-secondary" id="pf-back">Back</button>
+                <button type="button" class="btn btn-secondary profile-signout" id="pf-signout">Sign out</button>
+                <button type="submit" class="btn btn-primary">Save</button>
+            </div>
+        </form>`;
+    slot.querySelector('#pf-back').addEventListener('click', close);
+    slot.querySelector('#pf-signout').addEventListener('click', () => {
+        if (!confirm('Sign out of GameManager on this device?')) return;
+        overlay.remove();
+        if (onDone) {
+            // Came from a signup sheet: go back to it, signed out.
+            clearUser();
+            onDone();
+        } else {
+            logout();
+        }
+    });
+    const form = slot.querySelector('#profile-form');
+    (requireDupr && !p.duprId ? form.elements.duprId : form.elements.name).focus();
+    // Asking to organise makes phone and DUPR ID required.
+    const organizerBox = slot.querySelector('#pf-organizer');
+    organizerBox?.addEventListener('change', () => {
+        slot.querySelectorAll('label[for="pf-phone"] .text-muted, label[for="pf-dupr"] .text-muted')
+            .forEach(el => { el.textContent = organizerBox.checked ? '(required)' : '(optional)'; });
+    });
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const errorEl = slot.querySelector('#pf-error');
+        const body = {
+            name: form.elements.name.value.trim(),
+            phone: form.elements.phone.value.trim(),
+            duprId: cleanDuprIdInput(form.elements.duprId.value),
+        };
+        const askOrganizer = !!organizerBox?.checked;
+        const problem = !body.name ? 'Please enter your name.'
+            : playerDetailsProblem({ ...body, requireDupr, required: askOrganizer });
+        if (problem) {
+            // A missing (not malformed) phone or DUPR ID: say why it's needed.
+            errorEl.textContent = askOrganizer && body.name && problem.startsWith('Please')
+                ? `${problem} To organise events we need your phone and DUPR ID.` : problem;
+            errorEl.classList.remove('hidden');
+            return;
+        }
+        const btn = form.querySelector('button[type="submit"]');
+        const restore = setButtonLoading(btn, 'Saving…');
+        try {
+            await api(`${API_BASE}/me/profile`, { method: 'PUT', body: JSON.stringify(body), timeoutMs: 15000 });
+            if (askOrganizer) {
+                const res = await api(`${API_BASE}/me/organizer/request`, {
+                    method: 'POST', body: JSON.stringify({ phone: body.phone, duprId: body.duprId }), timeoutMs: 15000,
+                });
+                if (currentUser) currentUser.organizerStatus = res.status;
+            }
+            overlay.remove();
+            showToast(askOrganizer ? 'Profile saved — organiser request sent for approval' : 'Profile saved');
+            if (onDone) onDone();
+            else if (document.getElementById('player-profile-card')) loadPlayerProfileCard();
+        } catch (err) {
+            if (typeof restore === 'function') restore();
+            errorEl.textContent = err.message;
+            errorEl.classList.remove('hidden');
+        }
+    });
+}
+
+function renderPlayerDashboard(user) {
     app.innerHTML = `
         <div class="dashboard-header">
             <div class="user-info">
@@ -1711,20 +2008,238 @@ async function renderDashboard() {
             </div>
         </div>
         ${renderSuperUserBar(user)}
-        <div class="flex justify-between items-center mb-2">
-            <h2 class="card-title">My Events</h2>
-            <button class="btn btn-primary btn-sm" id="create-event-btn">+ New</button>
-        </div>
-        <div id="events-list">Loading...</div>
-    `;
-    document.getElementById('create-event-btn').addEventListener('click', openCreateEventModal);
+        <section class="card player-card" id="player-profile-card"><div class="text-muted">Loading your profile…</div></section>
+        <h2 class="card-title player-section-title">My enrolments</h2>
+        <div id="enrolments-list"><div class="text-muted">Loading…</div></div>
+        <h2 class="card-title player-section-title">Upcoming events</h2>
+        <div id="upcoming-list"><div class="text-muted">Loading…</div></div>
+        <div id="player-events-wrap" class="hidden">
+            <h2 class="card-title player-section-title">Your events</h2>
+            <div id="events-list"></div>
+        </div>`;
     document.getElementById('logout-btn').addEventListener('click', () => {
-        if (confirm('Logout? You will need to sign in again to access your events and players.')) {
-            logout();
-        }
+        if (confirm('Logout?')) logout();
     });
     wireSuperUserBar(user);
-    loadEventsList();
+    if (user.organizerStatus === 'PENDING') {
+        // Approved since this page loaded? Switch to the organiser dashboard.
+        api(`${API_BASE}/auth/me`, { timeoutMs: 8000 }).then(({ user: fresh }) => {
+            if (fresh && fresh.canOrganize && document.getElementById('player-profile-card')) {
+                setUser(fresh);
+                showToast('Your organiser access was approved — you can now create events');
+                renderDashboard();
+            }
+        }).catch(() => {});
+    }
+    loadPlayerProfileCard();
+    loadEnrolments();
+    loadUpcomingEvents();
+    // Events shared with them, or events they ran before access was revoked.
+    loadEventsList({
+        onEmpty: () => document.getElementById('player-events-wrap')?.classList.add('hidden'),
+        onLoaded: () => document.getElementById('player-events-wrap')?.classList.remove('hidden'),
+    });
+}
+
+async function loadPlayerProfileCard() {
+    const card = document.getElementById('player-profile-card');
+    if (!card) return;
+    try {
+        const data = await api(`${API_BASE}/me/profile`, { timeoutMs: 15000 });
+        const p = data.profile || { name: data.accountName || '', phone: '', duprId: '' };
+        const missing = '<span class="text-muted">Not added</span>';
+        card.innerHTML = `
+            <div class="player-card-head">
+                <div>
+                    <div class="player-card-title">Player profile</div>
+                    <div class="player-card-sub">Used when you tap Enrol me on a signup sheet</div>
+                </div>
+                <button class="btn btn-secondary btn-sm" id="edit-profile-btn">Edit</button>
+            </div>
+            <dl class="player-facts">
+                <div><dt>Name</dt><dd>${escapeHtml(p.name)}</dd></div>
+                <div><dt>Phone</dt><dd>${p.phone ? escapeHtml(p.phone) : missing}</dd></div>
+                <div><dt>DUPR ID</dt><dd>${p.duprId ? escapeHtml(p.duprId) : missing}</dd></div>
+                <div><dt>Email</dt><dd>${escapeHtml(data.email)}</dd></div>
+            </dl>`;
+        card.querySelector('#edit-profile-btn').addEventListener('click', () => openProfileModal());
+    } catch (err) {
+        card.innerHTML = `<div class="text-danger">Could not load your profile: ${escapeHtml(err.message)}</div>`;
+    }
+}
+
+const ENROLMENT_LABELS = { PAID: 'Paid', UNPAID: 'Not paid', PAY_AT_VENUE: 'Pay at venue' };
+
+function formatEventWhen(e) {
+    const clock = (hm) => new Date(`2000-01-01T${hm}`).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    const time = e.time && (e.endTime ? `${clock(e.time)}–${clock(e.endTime)}` : clock(e.time));
+    return [e.date && new Date(`${e.date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }),
+        time, [e.venue, e.city].filter(Boolean).join(', ')].filter(Boolean).join(' · ');
+}
+
+/** Events open for signup that the player hasn't joined yet. */
+async function loadUpcomingEvents() {
+    const list = document.getElementById('upcoming-list');
+    if (!list) return;
+    try {
+        const { events } = await api(`${API_BASE}/me/profile/upcoming`, { timeoutMs: 15000 });
+        if (!events.length) {
+            list.innerHTML = '<div class="empty-state player-empty"><p>No events are open for signup right now.</p></div>';
+            return;
+        }
+        list.innerHTML = events.map(e => {
+            const spots = e.spotsLeft == null ? '' : e.spotsLeft === 0 ? 'Full · waitlist' : `${e.spotsLeft} spot${e.spotsLeft === 1 ? '' : 's'} left`;
+            return `
+                <a class="list-item enrolment-item" href="signup.html?s=${encodeURIComponent(e.token)}">
+                    <div style="flex:1; min-width:0">
+                        <div class="list-item-title">${escapeHtml(e.title)}</div>
+                        <div class="list-item-meta">${escapeHtml(formatEventWhen(e) || 'Date to be announced')}</div>
+                        <div class="list-item-meta">${escapeHtml([e.format, e.duprRequired && 'DUPR game'].filter(Boolean).join(' · '))}</div>
+                    </div>
+                    <div class="enrolment-status">
+                        ${e.fee ? `<span class="upcoming-fee">${escapeHtml(e.fee)}</span>` : ''}
+                        ${spots ? `<span class="text-muted">${escapeHtml(spots)}</span>` : ''}
+                        <span class="upcoming-cta">Enrol ›</span>
+                    </div>
+                </a>`;
+        }).join('');
+    } catch (err) {
+        list.innerHTML = `<div class="text-danger">Could not load upcoming events: ${escapeHtml(err.message)}</div>`;
+    }
+}
+
+async function loadEnrolments() {
+    const list = document.getElementById('enrolments-list');
+    if (!list) return;
+    try {
+        const { enrolments } = await api(`${API_BASE}/me/profile/enrolments`, { timeoutMs: 15000 });
+        if (!enrolments.length) {
+            list.innerHTML = `<div class="empty-state player-empty">
+                <p>You haven't enrolled in any events yet. When an organiser shares a signup link, open it and tap <strong>Enrol me</strong>.</p>
+            </div>`;
+            return;
+        }
+        const clock = (hm) => new Date(`2000-01-01T${hm}`).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+        list.innerHTML = enrolments.map(e => {
+            const when = [e.date && new Date(`${e.date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }),
+                e.time && clock(e.time), [e.venue, e.city].filter(Boolean).join(', ')].filter(Boolean).join(' · ');
+            const standing = e.ended ? 'Ended' : e.waitlisted ? 'Waitlist' : 'Enrolled';
+            return `
+                <a class="list-item enrolment-item${e.ended ? ' is-ended' : ''}" href="signup.html?s=${encodeURIComponent(e.token)}">
+                    <div style="flex:1">
+                        <div class="list-item-title">${escapeHtml(e.title)}</div>
+                        <div class="list-item-meta">${escapeHtml(when || 'Date to be announced')}</div>
+                    </div>
+                    <div class="enrolment-status">
+                        <span class="enrolment-standing enrolment-${standing.toLowerCase()}">${standing}</span>
+                        <span class="text-muted">${ENROLMENT_LABELS[e.paymentStatus] || ''}</span>
+                    </div>
+                </a>`;
+        }).join('');
+    } catch (err) {
+        list.innerHTML = `<div class="text-danger">Could not load your enrolments: ${escapeHtml(err.message)}</div>`;
+    }
+}
+
+// ---------- Super user: organiser requests ----------
+
+async function refreshPendingOrganizerCount() {
+    const el = document.getElementById('organizer-pending-count');
+    if (!el) return;
+    try {
+        const data = await api(`${API_BASE}/admin/organizers?status=PENDING`);
+        el.textContent = data.counts.PENDING ? String(data.counts.PENDING) : '';
+    } catch {
+        el.textContent = '';
+    }
+}
+
+function openOrganizerRequestsModal() {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay active';
+    overlay.innerHTML = `
+        <div class="modal review-modal">
+            <div class="modal-header">
+                <div class="modal-title">Organiser requests</div>
+                <button class="modal-close" aria-label="Close">&times;</button>
+            </div>
+            <p class="text-muted" style="font-size:13px; margin:0 0 10px;">Check the email, phone and DUPR ID before approving. Approved people can create events; revoking stops new events but keeps their existing ones.</p>
+            <div class="review-tabs" role="tablist">
+                <button class="review-tab" data-status="PENDING">Pending</button>
+                <button class="review-tab" data-status="APPROVED">Approved</button>
+                <button class="review-tab" data-status="REJECTED">Rejected</button>
+            </div>
+            <div id="organizer-request-list" class="review-list">Loading…</div>
+        </div>`;
+    document.body.appendChild(overlay);
+    const close = () => { overlay.remove(); refreshPendingOrganizerCount(); };
+    overlay.querySelector('.modal-close').addEventListener('click', close);
+    closeOnBackdropClick(overlay, close);
+
+    const list = overlay.querySelector('#organizer-request-list');
+    let current = 'PENDING';
+    const actionsFor = {
+        PENDING: [['APPROVED', 'Approve', 'btn-primary'], ['REJECTED', 'Reject', 'btn-secondary']],
+        APPROVED: [['REJECTED', 'Revoke', 'btn-secondary']],
+        REJECTED: [['APPROVED', 'Approve', 'btn-primary']],
+    };
+    const label = (s) => `${s.charAt(0)}${s.slice(1).toLowerCase()}`;
+
+    async function load() {
+        overlay.querySelectorAll('.review-tab').forEach(t => t.classList.toggle('active', t.dataset.status === current));
+        list.innerHTML = 'Loading…';
+        try {
+            const data = await api(`${API_BASE}/admin/organizers?status=${current}`);
+            overlay.querySelectorAll('.review-tab').forEach(t => {
+                t.textContent = `${label(t.dataset.status)} (${data.counts[t.dataset.status] || 0})`;
+            });
+            if (!data.requests.length) {
+                list.innerHTML = `<div class="text-muted" style="padding:16px 0; text-align:center;">No ${current.toLowerCase()} requests.</div>`;
+                return;
+            }
+            list.innerHTML = data.requests.map(r => `
+                <div class="review-item" data-id="${escapeHtml(r.userId)}">
+                    <div class="review-title">${escapeHtml(r.name)}${r.accountName && r.accountName !== r.name ? ` <span class="text-muted">(account: ${escapeHtml(r.accountName)})</span>` : ''}</div>
+                    <div class="review-meta">Email: ${r.email ? `<a href="mailto:${escapeHtml(r.email)}">${escapeHtml(r.email)}</a>` : '—'} · signed up with ${escapeHtml(LOGIN_METHOD_LABELS[r.provider] || (r.provider === 'local' ? 'email & password' : r.provider || 'unknown'))}</div>
+                    <div class="review-meta">Phone: ${r.phone ? `<a href="tel:${escapeHtml(r.phone)}">${escapeHtml(r.phone)}</a>` : '—'} · DUPR ID: <strong>${escapeHtml(r.duprId || '—')}</strong></div>
+                    <div class="review-meta">Requested ${escapeHtml(formatStatDate(r.requestedAt))}${r.events ? ` · owns ${r.events} event${r.events === 1 ? '' : 's'}` : ''}</div>
+                    ${r.decidedBy ? `<div class="review-meta">${label(r.status)} by ${escapeHtml(r.decidedBy)}${r.decidedAt ? ` · ${escapeHtml(formatStatDate(r.decidedAt))}` : ''}${r.note ? ` · “${escapeHtml(r.note)}”` : ''}</div>` : ''}
+                    <div class="review-actions">
+                        ${actionsFor[current].map(([to, text, cls]) => `<button class="btn ${cls} btn-sm" data-to="${to}">${text}</button>`).join('')}
+                    </div>
+                </div>`).join('');
+            list.querySelectorAll('.review-item button[data-to]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const item = btn.closest('.review-item');
+                    const to = btn.dataset.to;
+                    let note;
+                    if (to === 'REJECTED') {
+                        note = prompt(current === 'APPROVED'
+                            ? 'Reason for revoking organiser access (optional, shown to them):'
+                            : 'Reason for rejecting (optional, shown to them):', '');
+                        if (note === null) return;
+                    }
+                    const restore = setButtonLoading(btn, '…');
+                    try {
+                        await api(`${API_BASE}/admin/organizers/${encodeURIComponent(item.dataset.id)}/decision`, {
+                            method: 'POST',
+                            body: JSON.stringify({ status: to, note }),
+                        });
+                        showToast(to === 'APPROVED' ? 'Approved — they can now create events' : current === 'APPROVED' ? 'Organiser access revoked' : 'Request rejected');
+                        load();
+                    } catch (err) {
+                        if (typeof restore === 'function') restore();
+                        showToast(err.message);
+                    }
+                });
+            });
+        } catch (err) {
+            list.innerHTML = `<div class="text-danger">${escapeHtml(err.message)}</div>`;
+        }
+    }
+
+    overlay.querySelectorAll('.review-tab').forEach(t => t.addEventListener('click', () => { current = t.dataset.status; load(); }));
+    load();
 }
 
 navBtns.forEach(btn => {
@@ -1747,7 +2262,8 @@ function renderEvents() {
     loadEventsList();
 }
 
-async function loadEventsList() {
+/** `onEmpty` / `onLoaded`: the player dashboard shows the list only when there is something in it. */
+async function loadEventsList({ onEmpty = null, onLoaded = null } = {}) {
     try {
         const [ownedEvents, sharedEvents] = await Promise.all([
             api(`${API_BASE}/events`).catch(() => []),
@@ -1755,6 +2271,9 @@ async function loadEventsList() {
         ]);
         const allEvents = [...(ownedEvents || []), ...(sharedEvents || [])];
         const container = document.getElementById('events-list');
+        if (!container) return;
+        if (!allEvents.length && onEmpty) return onEmpty();
+        if (onLoaded) onLoaded();
         if (!allEvents.length) {
             container.innerHTML = `
                 <div class="empty-state">

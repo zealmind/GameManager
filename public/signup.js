@@ -43,13 +43,17 @@
         try { return localStorage.getItem('gm_token') || ''; } catch { return ''; }
     }
 
-    const GOOGLE_ICON = '<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>';
 
-    /** Player page link that comes back to this signup sheet afterwards. */
-    function playerPageUrl() {
-        const next = `player.html?next=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`;
-        // A DUPR game: the player page asks for the DUPR ID up front.
-        return state && state.sheet && state.sheet.duprRequired ? `${next}&dupr=1` : next;
+    /**
+     * GameManager sign-in (or, with `profile`, the profile editor) that comes back to this
+     * signup sheet afterwards. A DUPR game asks for the DUPR ID on the way.
+     */
+    function appUrl({ profile = false } = {}) {
+        const here = `${window.location.pathname}${window.location.search}`;
+        const params = new URLSearchParams({ next: here });
+        if (profile) params.set('profile', '1');
+        if (state && state.sheet && state.sheet.duprRequired) params.set('dupr', '1');
+        return `./?${params.toString()}`;
     }
 
     // ---------- api ----------
@@ -229,17 +233,8 @@
         if (!me.signedIn) {
             return `<section class="su-card su-me">
                 <h2>Enrol in one tap</h2>
-                <p class="su-me-line">Set up a player profile once with Google, and you won't need to type your name and phone again.</p>
-                <a class="su-btn su-google-btn" href="${esc(playerPageUrl())}">${GOOGLE_ICON}<span>Sign in with Google</span></a>
-            </section>`;
-        }
-        if (!me.profile) {
-            return `<section class="su-card su-me">
-                <h2>Finish your player profile</h2>
-                <p class="su-me-line">Signed in as ${esc(me.email)}. ${sheet.duprRequired
-                    ? 'Add your name and DUPR ID (needed for this DUPR game) to enrol in one tap.'
-                    : 'Add your name (phone and DUPR ID are optional) to enrol in one tap.'}</p>
-                <a class="su-btn" href="${esc(playerPageUrl())}">Set up profile</a>
+                <p class="su-me-line">Sign in to GameManager once (Google or email) and you won't need to type your name and phone again.</p>
+                <a class="su-btn" href="${esc(appUrl())}">Sign in or create an account</a>
             </section>`;
         }
         if (me.enrolledEntryId) return ''; // shown under Your enrolment
@@ -247,14 +242,14 @@
             return `<section class="su-card su-me">
                 <h2>Add your DUPR ID to enrol</h2>
                 <p class="su-me-line">This is a DUPR game, so every player needs a DUPR ID. Add yours to your profile, then come back and tap Enrol me.</p>
-                <a class="su-btn" href="${esc(playerPageUrl())}">Add DUPR ID</a>
+                <a class="su-btn" href="${esc(appUrl({ profile: true }))}">Add DUPR ID</a>
             </section>`;
         }
         const full = sheet.capacity && state.entries.filter(e => !e.waitlisted).length >= sheet.capacity;
         return `<section class="su-card su-me">
             <h2>Enrol as ${esc(me.profile.name)}</h2>
             <p class="su-me-line">${esc([me.profile.phone, me.profile.duprId && `DUPR ${me.profile.duprId}`].filter(Boolean).join(' · ') || me.email)}
-                · <a href="${esc(playerPageUrl())}">Edit profile</a></p>
+                · <a href="${esc(appUrl({ profile: true }))}">Edit profile</a></p>
             ${full ? '<div class="su-banner">All spots are taken — you will join the waitlist.</div>' : ''}
             <form id="su-me-form" novalidate>
                 <div class="su-field">
@@ -398,7 +393,7 @@
             ${renderEnrolForm(sheet)}
             ${renderList(sheet)}
             <p class="su-footer">Only the organiser sees full phone numbers.<br>You can edit enrolments made from this device${hasProfile() ? ', or your own from any device' : ''}.<br>
-                <a href="${esc(playerPageUrl())}">${hasProfile() ? 'Your player profile' : 'Set up a player profile'}</a></p>`;
+                <a href="${esc(hasProfile() ? appUrl({ profile: true }) : appUrl())}">${hasProfile() ? 'Your player profile' : 'Sign in to GameManager'}</a></p>`;
         restoreDraft(draft);
         bind();
     }

@@ -11,6 +11,7 @@ class MockClient {
       signup_sheets: [],
       signup_entries: [],
       player_profiles: [],
+      organizer_access: [],
     };
   }
 
@@ -134,6 +135,14 @@ class MockClient {
       else this.data.signup_entries.push(row);
       return;
     }
+    if (sql.includes('INTO organizer_access')) {
+      const cols = ['user_id', 'status', 'requested_at', 'decided_at', 'decided_by', 'note'];
+      const row = Object.fromEntries(cols.map((c, i) => [c, args[i] ?? null]));
+      const idx = this.data.organizer_access.findIndex(r => r.user_id === row.user_id);
+      if (idx >= 0) this.data.organizer_access[idx] = row;
+      else this.data.organizer_access.push(row);
+      return;
+    }
     if (sql.includes('INTO player_profiles')) {
       const cols = ['user_id', 'name', 'phone', 'dupr_id', 'email', 'created_at', 'updated_at'];
       const row = Object.fromEntries(cols.map((c, i) => [c, args[i] ?? null]));
@@ -250,6 +259,7 @@ class MockClient {
     if (sql.includes('FROM signup_sheets')) return this.data.signup_sheets;
     if (sql.includes('FROM signup_entries')) return this.data.signup_entries;
     if (sql.includes('FROM player_profiles')) return this.data.player_profiles;
+    if (sql.includes('FROM organizer_access')) return this.data.organizer_access;
     if (sql.includes('FROM players')) return this.data.players;
     if (sql.includes('FROM events')) return this.data.events;
     if (sql.includes('FROM registrations')) return this.data.registrations;

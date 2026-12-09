@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { Database } from '../storage/Database';
+import { OrganizerAccessStore, type OrganizerStatus } from '../storage/OrganizerAccessStore';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-in-production';
 const JWT_EXPIRY = process.env.JWT_EXPIRY || '7d';
@@ -47,6 +48,10 @@ export interface AuthUser {
   provider: string;
   avatarUrl?: string;
   isSuperUser: boolean;
+  /** May create events: approved by a super user, or a super user. */
+  canOrganize: boolean;
+  /** Where their organiser request stands. */
+  organizerStatus: OrganizerStatus;
   /** Set when a super user is acting as this user. */
   impersonator?: { id: string; email: string; name: string };
 }
@@ -78,13 +83,18 @@ export async function resolveAuthUser(token: string): Promise<AuthUser | null> {
       Database.getInstance().noteUserActivity(user.id, user.last_seen_at);
     }
 
+    // Acting as someone shows what *they* can do, so the super user's own rights don't apply.
+    const isSuperUser = !impersonator && isSuperUserEmail(user.email);
+    const organizerStatus = OrganizerAccessStore.getInstance().status(user.id);
     return {
       id: user.id,
       email: user.email,
       name: user.name,
       provider: user.provider,
       avatarUrl: user.avatar_url,
-      isSuperUser: !impersonator && isSuperUserEmail(user.email),
+      isSuperUser,
+      canOrganize: isSuperUser || organizerStatus === 'APPROVED',
+      organizerStatus,
       impersonator
     };
   } catch {
@@ -109,6 +119,17 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     return res.status(401).json({ error: 'Invalid token' });
   }
   (req as AuthenticatedRequest).user = user;
+  next();
+}
+
+/** Must run after authenticate. Only organisers (approved, or super users) may create events. */
+export function requireOrganizer(req: Request, res: Response, next: NextFunction) {
+  const user = (req as AuthenticatedRequest).user;
+  if (!user || !user.canOrganize) {
+    return res.status(403).json({
+      error: 'Only organisers can create events. Request organiser access from your dashboard.',
+    });
+  }
   next();
 }
 

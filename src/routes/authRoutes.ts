@@ -2,6 +2,9 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { Database } from '../storage/Database';
+import { PlayerProfileStore } from '../storage/PlayerProfileStore';
+import { validateProfileInput } from '../models/PlayerProfile';
+import { submitOrganizerRequest } from './organizerRoutes';
 import {
   hashPassword,
   verifyPassword,
@@ -16,6 +19,7 @@ import {
 
 const router = Router();
 const db = Database.getInstance();
+const profiles = PlayerProfileStore.getInstance();
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-in-production';
 const APP_URL = process.env.APP_URL || process.env.BASE_URL || 'http://localhost:4444';
 const FRONTEND_URL = process.env.FRONTEND_URL || APP_URL;
@@ -65,16 +69,16 @@ function toIso(value: unknown): string | null {
 class OAuthEmailTakenError extends Error {}
 
 /**
- * The account for a Google or GitHub sign-in:
- *  1. the account made with this provider login before, else
- *  2. an existing account with the same email, when the provider says it has verified that
- *     email (so someone signing in with Google can use the account they registered with a
- *     password or GitHub), else
+ * The account for a Google sign-in:
+ *  1. the account made with this Google login before, else
+ *  2. an existing account with the same email, when Google says it has verified that email
+ *     (so someone can use the account they registered with a password, or an account from
+ *     the old GitHub sign-in), else
  *  3. a new account.
- * Throws OAuthEmailTakenError when the email is taken but unverified by the provider.
+ * Throws OAuthEmailTakenError when the email is taken but unverified by Google.
  */
 async function findOrCreateOAuthUser(p: {
-  provider: 'google' | 'github';
+  provider: 'google';
   providerId: string;
   email: string | null;
   emailVerified: boolean;
@@ -128,7 +132,22 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: 'Password must be at least 6 characters' });
     }
 
-    const existing = await db.client.execute('SELECT id FROM users WHERE email = ?', [email]);
+    // Player details: optional, except when asking to organise events.
+    const requestOrganizer = req.body.requestOrganizer === true;
+    const profileInput = { name, phone: req.body.phone, duprId: req.body.duprId };
+    const parsedProfile = validateProfileInput(profileInput);
+    if (!parsedProfile.ok) return res.status(400).json({ error: parsedProfile.error });
+    if (requestOrganizer && !parsedProfile.value.phone) {
+      return res.status(400).json({ error: 'Phone number is required to request organiser access' });
+    }
+    if (requestOrganizer && !parsedProfile.value.duprId) {
+      return res.status(400).json({ error: 'DUPR ID is required to request organiser access' });
+    }
+    if (parsedProfile.value.duprId && profiles.findOtherByDuprId(parsedProfile.value.duprId, '')) {
+      return res.status(409).json({ error: 'This DUPR ID is already on another player profile' });
+    }
+
+    const existing = await db.client.execute('SELECT id FROM users WHERE LOWER(email) = LOWER(?)', [email]);
     if (existing.rows.length > 0) {
       return res.status(409).json({ error: 'Email already registered' });
     }
@@ -141,9 +160,16 @@ router.post('/register', async (req, res) => {
       [id, email, name, passwordHash, 'local']
     );
 
+    if (requestOrganizer) {
+      const failed = await submitOrganizerRequest({ id, email, name }, profileInput);
+      if (failed) console.error('[auth] organiser request at sign-up failed:', failed.error);
+    } else if (parsedProfile.value.phone || parsedProfile.value.duprId) {
+      await profiles.save(id, email, parsedProfile.value);
+    }
+
     await logLogin(id, 'register', req);
     const token = signJwt(id);
-    res.status(201).json({ token, user: { id, email, name, provider: 'local' } });
+    res.status(201).json({ token, user: await resolveAuthUser(token) });
   } catch (err) {
     console.error('Register error', err);
     res.status(500).json({ error: 'Internal server error' });
@@ -177,7 +203,7 @@ router.post('/login', async (req, res) => {
 
     await logLogin(user.id, 'password', req);
     const token = signJwt(user.id);
-    res.json({ token, user: { id: user.id, email: user.email, name: user.name, provider: user.provider } });
+    res.json({ token, user: await resolveAuthUser(token) });
   } catch (err) {
     console.error('Login error', err);
     res.status(500).json({ error: 'Internal server error' });
@@ -290,85 +316,6 @@ router.post('/impersonate', authenticate, requireSuperUser, async (req, res) => 
   } catch (err) {
     console.error('Impersonate error', err);
     res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-// GET /auth/github - Initiate GitHub OAuth
-router.get('/github', (req, res) => {
-  const state = crypto.randomBytes(16).toString('hex');
-  const redirect = (req.query.redirect_to as string | undefined) || '/';
-  oauthStateStore.set(state, { redirect });
-
-  const params = new URLSearchParams({
-    client_id: process.env.GITHUB_CLIENT_ID || '',
-    redirect_uri: `${APP_URL}/auth/github/callback`,
-    scope: 'user:email',
-    state
-  });
-
-  res.redirect(`https://github.com/login/oauth/authorize?${params.toString()}`);
-});
-
-// GET /auth/github/callback - GitHub OAuth callback
-router.get('/github/callback', async (req, res) => {
-  const { code, state } = req.query as { code?: string; state?: string };
-  if (!code || !state || !oauthStateStore.has(state)) {
-    return res.status(400).send('Invalid OAuth callback');
-  }
-
-  const stored = oauthStateStore.get(state)!;
-  oauthStateStore.delete(state);
-
-  try {
-    const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        client_id: process.env.GITHUB_CLIENT_ID,
-        client_secret: process.env.GITHUB_CLIENT_SECRET,
-        code
-      })
-    });
-
-    const tokenData = await tokenRes.json() as { access_token?: string; error?: string };
-    if (!tokenData.access_token) {
-      return res.status(400).send('Failed to get access token');
-    }
-
-    const userRes = await fetch('https://api.github.com/user', {
-      headers: {
-        Authorization: `Bearer ${tokenData.access_token}`,
-        Accept: 'application/json'
-      }
-    });
-    const userData = await userRes.json() as { id: number; name?: string; login: string; avatar_url?: string };
-
-    const emailsRes = await fetch('https://api.github.com/user/emails', {
-      headers: {
-        Authorization: `Bearer ${tokenData.access_token}`,
-        Accept: 'application/json'
-      }
-    });
-    const emails = await emailsRes.json() as Array<{ primary?: boolean; email?: string; verified?: boolean }>;
-    const primary = Array.isArray(emails) ? (emails.find(e => e.primary) || emails[0]) : undefined;
-
-    const userId = await findOrCreateOAuthUser({
-      provider: 'github',
-      providerId: String(userData.id),
-      email: primary?.email || null,
-      emailVerified: primary?.verified === true,
-      name: userData.name || userData.login || 'GitHub User',
-      avatarUrl: userData.avatar_url || null,
-    });
-
-    await logLogin(userId, 'github', req);
-    const token = signJwt(userId);
-    res.redirect(buildPostAuthRedirect(stored.redirect, token));
-  } catch (err) {
-    oauthFailure(res, 'GitHub', err);
   }
 });
 

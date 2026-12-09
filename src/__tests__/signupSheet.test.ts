@@ -209,7 +209,9 @@ describe('Signup sheet API', () => {
     it('enrols a signed-in player in one step, manageable from any device', async () => {
       const token = await createSheet();
       expect((await call('POST', `/public/signups/${token}/entries/me`, {})).status).toBe(401);
-      expect((await call('POST', `/public/signups/${token}/entries/me`, {}, playerAuth)).status).toBe(400); // no profile yet
+      // Every account is a player: before saving details, the account name is shown.
+      expect((await call('GET', `/public/signups/${token}`, undefined, playerAuth)).json.me.profile)
+        .toEqual({ name: 'Raja Google', phone: '', duprId: '' });
 
       await call('PUT', '/me/profile', { name: 'Raja', duprId: 'ABC123' }, playerAuth);
       const view = await call('GET', `/public/signups/${token}`, undefined, playerAuth);

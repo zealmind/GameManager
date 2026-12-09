@@ -104,15 +104,9 @@ body {
 .su-hint { font-size: 12px; color: var(--text-secondary); }
 .su-optional { font-weight: 400; }
 
-/* Player profile (player.html) and the sign-in card on signup sheets */
-/* a.su-btn.su-google-btn: must beat .su-btn (blue), which comes later in this file. */
-a.su-btn.su-google-btn { background: #fff; color: var(--text); border: 1px solid var(--border); gap: 10px; }
-a.su-btn.su-google-btn:hover { border-color: var(--primary); }
-.pp-note { margin-top: 10px; text-align: center; }
-.pp-back { margin-top: 12px; text-align: center; font-size: 14px; }
+/* The sign-in / Enrol me card on signup sheets */
 /* Inline text links only — buttons that are links keep their own colours. */
-.pp-back a, .su-me-line a { color: var(--primary); font-weight: 600; }
-.pp-saved { margin-bottom: 12px; }
+.su-me-line a { color: var(--primary); font-weight: 600; }
 .su-me-line { font-size: 13px; color: var(--text-secondary); margin-bottom: 12px; }
 .su-me .su-btn + .su-hint { margin-top: 8px; text-align: center; }
 a.su-btn { text-decoration: none; }

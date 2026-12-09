@@ -2,6 +2,7 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { Database } from '../storage/Database';
 import { signJwt } from '../middleware/auth';
+import { OrganizerAccessStore } from '../storage/OrganizerAccessStore';
 import type { Game } from '../models/Game';
 import type { Event } from '../models/Event';
 import app from '../server';
@@ -213,6 +214,7 @@ describe('Public leaderboard', () => {
   });
 
   it('lets the owner set the event city, including after the event has ended', async () => {
+    await OrganizerAccessStore.getInstance().decide(aliceId, 'APPROVED', 'test', null);
     const token = signJwt(aliceId);
     const created = await fetch(`${base}/events`, {
       method: 'POST',

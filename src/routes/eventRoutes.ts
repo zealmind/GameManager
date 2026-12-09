@@ -2,7 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { Database } from '../storage/Database';
 import { Event, normalizeCity, leaderboardStatus, CITY_MAX_LENGTH, type EventFormat } from '../models/Event';
 import { Player } from '../models/Player';
-import { authenticate, AuthenticatedRequest, ShareAccess } from '../middleware/auth';
+import { authenticate, requireOrganizer, AuthenticatedRequest, ShareAccess } from '../middleware/auth';
 import { withEventAccess, loadEvent } from '../middleware/eventAccess';
 import { KOC_MIN_COURTS, type KocSettings } from '../models/KingOfCourts';
 import { buildKocSummary } from '../services/KingOfCourtsService';
@@ -84,7 +84,7 @@ function prepareEventResponse(event: Event) {
 }
 
 // POST /events - Create a new event
-router.post('/', authenticate, async (req: AuthenticatedRequest, res) => {
+router.post('/', authenticate, requireOrganizer, async (req: AuthenticatedRequest, res) => {
   try {
     const { name, totalGamesToPlay, numCourts, format, kocSettings } = req.body;
     const city = normalizeCity(req.body?.city);
@@ -271,7 +271,7 @@ router.patch('/:eventId', withEventAccess as any, loadEvent as any, async (req: 
 });
 
 // POST /events/:eventId/copy - Copy an event with players only, unstarted (owner only)
-router.post('/:eventId/copy', authenticate, async (req: AuthenticatedRequest, res) => {
+router.post('/:eventId/copy', authenticate, requireOrganizer, async (req: AuthenticatedRequest, res) => {
   try {
     const source = await requireEventOwner(req, res);
     if (!source) return;
