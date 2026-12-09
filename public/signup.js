@@ -12,6 +12,7 @@
     let state = null; // { sheet, entries }
     let editingId = null;
     let payingId = null; // entry whose "I've paid" form is open
+    let guestOpen = false; // guest enrol section unfolded (kept across refreshes)
     let busy = false;
 
     // ---------- storage (per device) ----------
@@ -272,9 +273,10 @@
         const spotsNote = full
             ? 'All spots are taken — new enrolments join the waitlist.'
             : 'Your spot is confirmed once you have paid. Until then you are on the waitlist.';
-        const title = mineCount ? 'Enrol someone else' : 'Or enrol as a guest';
-        return `<section class="su-card" id="su-enrol">
-            <h2>${title}</h2>
+        const title = mineCount ? 'Enrol someone else' : 'Enrol as a guest';
+        // Folded away until tapped: signing in is the main way to enrol.
+        return `<details class="su-card su-guest" id="su-enrol"${guestOpen ? ' open' : ''}>
+            <summary><h2>${title}</h2></summary>
             ${full ? `<div class="su-banner">${spotsNote}</div>` : ''}
             <form id="su-form" novalidate>
                 <div class="su-field">
@@ -295,7 +297,7 @@
                 <div class="su-error" id="su-form-error" hidden></div>
                 <button type="submit" class="su-btn">Enrol</button>
             </form>
-        </section>`;
+        </details>`;
     }
 
     function renderMine(sheet) {
@@ -436,6 +438,13 @@
     }
 
     function bind() {
+        const guest = document.getElementById('su-enrol');
+        guest?.addEventListener('toggle', () => { guestOpen = guest.open; });
+        // Focus the name only when the player unfolds it (not when a refresh re-renders it open).
+        guest?.querySelector('summary').addEventListener('click', () => {
+            if (!guest.open) setTimeout(() => document.getElementById('su-name')?.focus(), 0);
+        });
+
         document.getElementById('su-qr')?.addEventListener('click', () => {
             const img = document.querySelector('#su-qr img');
             const zoom = document.createElement('div');
@@ -513,6 +522,7 @@
                 writeKeys([...readKeys(), { id: res.entryId, key: res.editKey }]);
                 writeLastMe(body.name, body.phone, body.duprId);
                 state = { sheet: res.sheet, entries: res.entries, me: res.me };
+                guestOpen = false; // enrolled: fold it away again
                 form.reset();
                 done();
                 render();

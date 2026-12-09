@@ -76,6 +76,18 @@ body {
     align-items: baseline;
     gap: 8px;
 }
+/* Guest enrol: folded by default; the whole heading row is the toggle. */
+.su-guest > summary { list-style: none; cursor: pointer; }
+.su-guest > summary::-webkit-details-marker { display: none; }
+.su-guest > summary h2 { margin-bottom: 0; align-items: center; }
+.su-guest > summary h2::after {
+    content: ''; width: 8px; height: 8px; flex: 0 0 auto;
+    border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+    transform: rotate(45deg); transition: transform .15s; margin-right: 4px;
+}
+.su-guest[open] > summary h2::after { transform: rotate(-135deg); }
+.su-guest[open] > summary { margin-bottom: 10px; }
+.su-guest > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; border-radius: 4px; }
 .su-card h2 .su-count { text-transform: none; letter-spacing: 0; font-weight: 600; color: var(--text); }
 
 /* Event header */
