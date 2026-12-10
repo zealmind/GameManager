@@ -9,6 +9,8 @@ export class PlayerProfileStore {
   private static instance: PlayerProfileStore;
   private client: Client | null = null;
   private profiles = new Map<string, PlayerProfile>(); // userId -> profile
+  /** Called after every save; the Database uses it to keep the account's player in step. */
+  onSaved: ((profile: PlayerProfile) => Promise<void>) | null = null;
 
   static getInstance(): PlayerProfileStore {
     if (!PlayerProfileStore.instance) PlayerProfileStore.instance = new PlayerProfileStore();
@@ -76,6 +78,7 @@ export class PlayerProfileStore {
     };
     await this.write(profile);
     this.profiles.set(userId, profile);
+    if (this.onSaved) await this.onSaved(profile);
     return profile;
   }
 

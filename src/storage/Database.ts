@@ -104,6 +104,7 @@ export class Database {
     `);
 
     await this.migrateAddDuprId();
+    await this.migrateAddPlayerAccount();
     await this.migrateAddRegistrationNickName();
     await this.migrateAddEventFormat();
     await this.migrateAddFixedPartnerId();
@@ -114,7 +115,11 @@ export class Database {
     await this.migrateAddUserActivity();
     await this.load();
     await SignupStore.getInstance().init(this.client);
-    await PlayerProfileStore.getInstance().init(this.client);
+    const profiles = PlayerProfileStore.getInstance();
+    await profiles.init(this.client);
+    // Every profile change flows to the account's player.
+    profiles.onSaved = profile => this.syncAccountPlayer(profile.userId, profile).then(() => undefined);
+    await this.backfillAccountPlayers();
     await OrganizerAccessStore.getInstance().init(
       this.client,
       this.getAllEvents().map((e: any) => e.ownerId as string),
@@ -230,6 +235,22 @@ export class Database {
     }
   }
 
+  /** Players tied to sign-in accounts (user_id), plus contact details used to match them. */
+  private async migrateAddPlayerAccount(): Promise<void> {
+    for (const sql of [
+      'ALTER TABLE players ADD COLUMN user_id TEXT',
+      'ALTER TABLE players ADD COLUMN phone TEXT',
+      'ALTER TABLE players ADD COLUMN email TEXT',
+    ]) {
+      try {
+        await this.client.execute(sql);
+      } catch {
+        // column already exists
+      }
+    }
+    await this.client.execute('CREATE INDEX IF NOT EXISTS idx_players_user ON players (user_id)');
+  }
+
   /** Add nick_name to existing registrations tables (per-event, not on shared players). */
   private async migrateAddRegistrationNickName(): Promise<void> {
     try {
@@ -315,18 +336,24 @@ export class Database {
 
   private playerUpsertStmt(player: Player): { sql: string; args: any[] } {
     return {
-      sql: `INSERT INTO players (id, name, nick_name, owner_id, dupr_id) VALUES (?, ?, ?, ?, ?)
+      sql: `INSERT INTO players (id, name, nick_name, owner_id, dupr_id, user_id, phone, email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               name = excluded.name,
               nick_name = NULL,
               owner_id = excluded.owner_id,
-              dupr_id = excluded.dupr_id`,
+              dupr_id = excluded.dupr_id,
+              user_id = excluded.user_id,
+              phone = excluded.phone,
+              email = excluded.email`,
       args: [
         player.id,
         player.name,
         null,
         player.ownerId ?? null,
         player.duprId ?? null,
+        player.userId ?? null,
+        player.phone ?? null,
+        player.email ?? null,
       ],
     };
   }
@@ -581,12 +608,17 @@ export class Database {
       this.events.clear();
       this.eventRegistrations.clear();
 
-      const playerRows = await this.client.execute('SELECT id, name, nick_name, owner_id, dupr_id FROM players');
+      const playerRows = await this.client.execute(
+        'SELECT id, name, nick_name, owner_id, dupr_id, user_id, phone, email FROM players'
+      );
       const duprFixes: Player[] = [];
       const duprSeen = new Set<string>(); // ownerId + normalized DUPR ID
       for (const row of playerRows.rows as any[]) {
         const player = new Player(row.name as string, row.id as string);
         player.ownerId = row.owner_id ?? undefined;
+        if (row.user_id) player.userId = row.user_id as string;
+        if (row.phone) player.phone = row.phone as string;
+        if (row.email) player.email = row.email as string;
         const stored = (row.dupr_id as string | null) ?? '';
         let dupr = normalizeDuprId(stored);
         // Older rows were saved only trimmed; two of one owner's players may differ only by case.
@@ -750,6 +782,8 @@ export class Database {
       'INSERT INTO users (id, email, name, provider, provider_id, avatar_url) VALUES (?, ?, ?, ?, ?, ?)',
       [id, email, name, provider, providerId || null, avatarUrl || null]
     );
+    // Everyone who signs up is a player.
+    await this.ensureAccountPlayer(id, { name, email });
     return { id };
   }
 
@@ -792,9 +826,74 @@ export class Database {
   }
 
   // Players with a DUPR ID are shared across users; others stay private to their owner.
+  // Account players are found through the account lookup, not these shared lists.
   isPlayerVisibleTo(player: Player, userId: string | undefined): boolean {
+    if (Database.isAccountPlayer(player)) return false;
     if (userId && player.ownerId === userId) return true;
     return !!player.duprId && player.duprId.trim() !== '';
+  }
+
+  // ---- Account players: the player each signed-up user is ----
+
+  /** The player a signed-up user is: tied to the account, owned by no organiser. */
+  static isAccountPlayer(player: Player): boolean {
+    return !!player.userId && !player.ownerId;
+  }
+
+  getAccountPlayer(userId: string): Player | undefined {
+    for (const p of this.players.values()) {
+      if (p.userId === userId && Database.isAccountPlayer(p)) return p;
+    }
+    return undefined;
+  }
+
+  /**
+   * Make the account's player match these details (from the profile, which is the source of truth),
+   * creating it if the account has none. Writes only when something changed.
+   */
+  async syncAccountPlayer(
+    userId: string,
+    details: { name: string; email?: string; phone?: string; duprId?: string | null }
+  ): Promise<Player> {
+    const existing = this.getAccountPlayer(userId);
+    const name = details.name.replace(/\s+/g, ' ').trim() || existing?.name || 'Player';
+    const duprId = normalizeDuprId(details.duprId) || undefined;
+    const phone = details.phone || undefined;
+    const email = details.email || undefined;
+    if (existing && existing.name === name && existing.duprId === duprId
+        && existing.phone === phone && existing.email === email) {
+      return existing;
+    }
+    const player = existing ?? new Player(name);
+    player.userId = userId;
+    player.ownerId = undefined;
+    player.name = name;
+    player.duprId = duprId;
+    player.phone = phone;
+    player.email = email;
+    this.players.set(player.id, player);
+    await this.savePlayer(player);
+    return player;
+  }
+
+  /** The account's player, created from the account's name and email if it has none yet. */
+  async ensureAccountPlayer(userId: string, account: { name: string; email?: string }): Promise<Player> {
+    return this.getAccountPlayer(userId) ?? this.syncAccountPlayer(userId, account);
+  }
+
+  /** Accounts made before account players existed: give each one, from its profile when it has one. */
+  private async backfillAccountPlayers(): Promise<void> {
+    try {
+      const profiles = PlayerProfileStore.getInstance();
+      const users = await this.client.execute('SELECT id, email, name FROM users');
+      for (const u of users.rows as any[]) {
+        const profile = profiles.get(u.id);
+        if (profile) await this.syncAccountPlayer(u.id, profile);
+        else await this.ensureAccountPlayer(u.id, { name: u.name, email: u.email });
+      }
+    } catch (err) {
+      console.error('Failed to create account players', err);
+    }
   }
 
   getPlayersVisibleTo(userId: string): Player[] {
@@ -875,7 +974,7 @@ export class Database {
     const key = normalizeDuprId(duprId);
     if (!key) return undefined;
     const matches = Array.from(this.players.values()).filter(
-      p => normalizeDuprId(p.duprId) === key
+      p => !Database.isAccountPlayer(p) && normalizeDuprId(p.duprId) === key
     );
     return (ownerId && matches.find(p => p.ownerId === ownerId)) || matches[0];
   }

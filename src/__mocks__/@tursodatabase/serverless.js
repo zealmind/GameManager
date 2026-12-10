@@ -69,7 +69,10 @@ class MockClient {
 
   _buildRow(table, args) {
     if (table === 'players') {
-      return { id: args[0], name: args[1], nick_name: args[2], owner_id: args[3], dupr_id: args[4] ?? null };
+      return {
+        id: args[0], name: args[1], nick_name: args[2], owner_id: args[3], dupr_id: args[4] ?? null,
+        user_id: args[5] ?? null, phone: args[6] ?? null, email: args[7] ?? null,
+      };
     }
     if (table === 'events') {
       return {
