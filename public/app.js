@@ -7399,12 +7399,15 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
             </li>`;
         const loneRow = (e) => {
             const others = unpaired.filter(o => o.id !== e.id);
-            const suggested = e.partnerRequest ? others.find(o => wants(e.partnerRequest, o.name)) : null;
+            // Picked from the list (exact), else a typed name that matches someone who enrolled later.
+            const suggested = (e.partnerRequestId && others.find(o => o.id === e.partnerRequestId))
+                || (e.partnerRequest && !e.partnerRequestId ? others.find(o => wants(e.partnerRequest, o.name)) : null);
+            const mutual = suggested && suggested.partnerRequestId === e.id;
             return `
             <li class="signup-entry">
                 <div class="signup-entry-who">
                     <div class="signup-entry-name">${escapeHtml(e.name)}</div>
-                    <div class="signup-entry-source">${escapeHtml(rating(e))}${e.partnerRequest ? ` · wants <strong>${escapeHtml(e.partnerRequest)}</strong>` : ''}</div>
+                    <div class="signup-entry-source">${escapeHtml(rating(e))}${e.partnerRequest ? ` · wants <strong>${escapeHtml(e.partnerRequest)}</strong>${!e.partnerRequestId && !suggested ? ' (not enrolled yet)' : ''}` : ''}${mutual ? ' · <span class="signup-tag">Picked each other</span>' : ''}</div>
                     ${suggested ? `<button type="button" class="btn btn-secondary btn-sm signup-suggest" data-pair-a="${e.id}" data-pair-b="${suggested.id}">Pair with ${escapeHtml(suggested.name)}</button>` : ''}
                 </div>
                 ${others.length ? `<select class="signup-pair-select" data-pair-for="${e.id}" aria-label="Pair ${escapeHtml(e.name)} with">

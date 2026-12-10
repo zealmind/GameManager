@@ -120,7 +120,8 @@ function ownerEntry(e: SignupEntry & { waitlisted: boolean }, event: Event) {
     approved: e.approved,
     paymentVerified: !needsPaymentCheck(e),
     verified: isVerified(e),
-    partnerRequest: e.partnerRequest,
+    partnerRequest: partnerName(e),
+    partnerRequestId: e.partnerRequestId && store.getEntry(event.id, e.partnerRequestId) ? e.partnerRequestId : null,
     duprRating: e.duprRating,
     pairedWithId: mate ? e.pairedWithId : null,
     teamApproved: !!mate && e.teamApproved,
@@ -212,6 +213,33 @@ async function addTeamToEvent(event: Event, entryId: string): Promise<{ ok: true
   }
   await store.linkPlayers(event.id, [[a.id, pa.id], [b.id, pb.id]]);
   return { ok: true };
+}
+
+/** Who the player asked for: the picked enrolment's current name, else what they typed. */
+function partnerName(e: SignupEntry): string | null {
+  const picked = e.partnerRequestId ? store.getEntry(e.eventId, e.partnerRequestId) : undefined;
+  return picked?.name ?? e.partnerRequest;
+}
+
+/**
+ * Check a partner choice: a picked enrolment must be on this sheet, someone else, and still
+ * looking for a partner. Its name is stored alongside, in case they later withdraw.
+ * Returns the fields to save (none when the request did not touch the choice).
+ */
+function resolvePartnerChoice(
+  eventId: string, input: EntryInput, selfId?: string,
+): { ok: true; value: Pick<EntryInput, 'partnerRequest' | 'partnerRequestId'> } | { ok: false; error: string } {
+  if (input.partnerRequestId === undefined && input.partnerRequest === undefined) return { ok: true, value: {} };
+  if (!input.partnerRequestId) return { ok: true, value: { partnerRequestId: null, partnerRequest: input.partnerRequest ?? null } };
+  const picked = store.getEntry(eventId, input.partnerRequestId);
+  if (!picked) return { ok: false, error: 'That player is no longer enrolled — pick someone else' };
+  if (picked.id === selfId) return { ok: false, error: 'Pick someone other than yourself' };
+  const current = selfId ? store.getEntry(eventId, selfId) : undefined;
+  // Re-saving an earlier pick is fine even if the organiser has since paired them elsewhere.
+  if (picked.pairedWithId && picked.pairedWithId !== selfId && current?.partnerRequestId !== picked.id) {
+    return { ok: false, error: `${picked.name} already has a partner — pick someone else` };
+  }
+  return { ok: true, value: { partnerRequestId: picked.id, partnerRequest: picked.name } };
 }
 
 function sendError(res: any, result: { error: string; status?: number }) {
@@ -460,7 +488,8 @@ async function publicView(sheet: SignupSheet, editKeys: Map<string, string>, use
       // Shown to everyone on fixed-partner sheets, so players can find a partner at their level.
       duprRating: pairing ? e.duprRating : null,
       // Who they asked for stays between the player and the organiser.
-      partnerRequest: mine ? e.partnerRequest : null,
+      partnerRequest: mine ? partnerName(e) : null,
+      partnerRequestId: mine && e.partnerRequestId && store.getEntry(sheet.eventId, e.partnerRequestId) ? e.partnerRequestId : null,
       pairedWithId: mate ? mate.id : null,
       teamApproved: !!mate && e.teamApproved,
       waitlisted: e.waitlisted,
@@ -535,10 +564,13 @@ publicSignupRoutes.post('/:token/entries', publicAction(async (sheet, req, res, 
     return res.status(400).json({ error: DUPR_REQUIRED_ERROR });
   }
   const pairing = isPairingEvent(db.getEvent(sheet.eventId));
+  const choice = pairing ? resolvePartnerChoice(sheet.eventId, parsed.value) : { ok: true as const, value: {} };
+  if (!choice.ok) return sendError(res, choice);
   const result = await store.addEntry(sheet.eventId, {
     ...parsed.value,
     duprId: parsed.value.duprId ?? null,
-    partnerRequest: pairing ? parsed.value.partnerRequest ?? null : null,
+    partnerRequest: choice.value.partnerRequest ?? null,
+    partnerRequestId: choice.value.partnerRequestId ?? null,
     duprRating: pairing ? parsed.value.duprRating ?? null : null,
   } as Required<EntryInput>);
   if (!result.ok) return sendError(res, result);
@@ -581,9 +613,13 @@ publicSignupRoutes.post('/:token/entries/me', publicAction(async (sheet, req, re
   }
   const parsed = validateEntryInput({
     paymentStatus: req.body?.paymentStatus, utr: req.body?.utr,
-    partnerRequest: req.body?.partnerRequest, duprRating: req.body?.duprRating,
+    partnerRequest: req.body?.partnerRequest, partnerRequestId: req.body?.partnerRequestId,
+    duprRating: req.body?.duprRating,
   }, { partial: true });
   if (!parsed.ok) return sendError(res, parsed);
+  const pairing = isPairingEvent(db.getEvent(sheet.eventId));
+  const choice = pairing ? resolvePartnerChoice(sheet.eventId, parsed.value) : { ok: true as const, value: {} };
+  if (!choice.ok) return sendError(res, choice);
   const editKeys = parseEditKeys(req.headers['x-edit-keys']);
   const result = await store.addEntry(sheet.eventId, {
     name: profile.name,
@@ -591,8 +627,9 @@ publicSignupRoutes.post('/:token/entries/me', publicAction(async (sheet, req, re
     paymentStatus: parsed.value.paymentStatus ?? 'UNPAID',
     utr: parsed.value.utr ?? null,
     duprId: profile.duprId || null,
-    partnerRequest: isPairingEvent(db.getEvent(sheet.eventId)) ? parsed.value.partnerRequest ?? null : null,
-    duprRating: isPairingEvent(db.getEvent(sheet.eventId)) ? parsed.value.duprRating ?? null : null,
+    partnerRequest: choice.value.partnerRequest ?? null,
+    partnerRequestId: choice.value.partnerRequestId ?? null,
+    duprRating: pairing ? parsed.value.duprRating ?? null : null,
   }, { userId: user.id, takeOverId: findOwnEarlierRow(sheet, profile, editKeys)?.id });
   if (!result.ok) return sendError(res, result);
   const view = await publicView(sheet, editKeys, user);
@@ -614,7 +651,14 @@ publicSignupRoutes.patch('/:token/entries/:entryId', publicAction(async (sheet, 
   // A signed-in player's DUPR ID comes from their profile, not from this form.
   if (!isPairingEvent(db.getEvent(sheet.eventId))) {
     delete parsed.value.partnerRequest;
+    delete parsed.value.partnerRequestId;
     delete parsed.value.duprRating;
+  } else {
+    const choice = resolvePartnerChoice(sheet.eventId, parsed.value, entry.id);
+    if (!choice.ok) return sendError(res, choice);
+    delete parsed.value.partnerRequest;
+    delete parsed.value.partnerRequestId;
+    Object.assign(parsed.value, choice.value);
   }
   if (entry.userId) delete parsed.value.duprId;
   else if (sheet.duprRequired && parsed.value.duprId !== undefined && !parsed.value.duprId) {

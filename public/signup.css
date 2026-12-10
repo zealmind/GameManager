@@ -153,11 +153,13 @@ a.su-btn { text-decoration: none; }
 /* Forms */
 .su-field { margin-bottom: 12px; }
 .su-field label, .su-legend { display: block; font-size: 13px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; }
-.su-field input {
-    width: 100%; padding: 11px 12px; font-size: 16px;
+.su-field input, .su-field select {
+    width: 100%; padding: 11px 12px; font-size: 16px; font-family: inherit;
     border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--text);
 }
-.su-field input:focus { outline: 2px solid var(--primary-soft); border-color: var(--primary); }
+.su-field input:focus, .su-field select:focus { outline: 2px solid var(--primary-soft); border-color: var(--primary); }
+.su-field input[hidden] { display: none; }
+.su-partner-name { margin-top: 6px; }
 
 .su-seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; border: 0; }
 .su-seg input { position: absolute; opacity: 0; pointer-events: none; }

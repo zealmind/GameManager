@@ -145,25 +145,56 @@
     }
 
     /** Fixed-partner events: who you'd like to play with, and your DUPR rating to help pairing. */
-    function pairingFields(prefix, partnerRequest, duprRating) {
+    const OTHER_PARTNER = '__other';
+
+    /**
+     * Who you'd like to pair with: anyone enrolled who has no partner yet (with their rating),
+     * or a name typed in for someone not enrolled yet. `self` is the entry being edited.
+     */
+    function pairingFields(prefix, self) {
+        const choices = state.entries
+            .filter(o => !o.pairedWithId && (!self || o.id !== self.id))
+            .sort((a, b) => (b.duprRating ?? -1) - (a.duprRating ?? -1) || a.name.localeCompare(b.name));
+        // Keep an earlier pick listed even if the organiser has since paired them with someone else.
+        const earlier = self?.partnerRequestId && !choices.some(o => o.id === self.partnerRequestId)
+            ? state.entries.find(o => o.id === self.partnerRequestId) : null;
+        if (earlier) choices.unshift(earlier);
+        const selected = self?.partnerRequestId || (self?.partnerRequest ? OTHER_PARTNER : '');
+        const option = (value, label) => `<option value="${esc(value)}"${value === selected ? ' selected' : ''}>${esc(label)}</option>`;
         return `<div class="su-field">
             <label for="${prefix}-partner">Who do you want to pair with? <span class="su-optional">(optional)</span></label>
-            <input id="${prefix}-partner" name="partnerRequest" autocomplete="off" maxlength="60" value="${esc(partnerRequest || '')}"
-                placeholder="Your partner's name">
-            <p class="su-hint">Only the organiser sees this. They make the teams; leave it empty to be paired with someone.</p>
+            <select id="${prefix}-partner" name="partnerRequestId" data-partner-select="${prefix}">
+                ${option('', 'No preference — the organiser will pair me')}
+                ${choices.length ? `<optgroup label="Enrolled, looking for a partner">
+                    ${choices.map(o => option(o.id, `${o.name}${o.duprRating != null ? ` · DUPR ${o.duprRating}` : ''}`)).join('')}
+                </optgroup>` : ''}
+                ${option(OTHER_PARTNER, 'Someone not enrolled yet…')}
+            </select>
+            <input id="${prefix}-partner-name" name="partnerRequest" autocomplete="off" maxlength="60" class="su-partner-name"
+                value="${esc(selected === OTHER_PARTNER ? self.partnerRequest : '')}" placeholder="Your partner's name"
+                ${selected === OTHER_PARTNER ? '' : 'hidden'}>
+            <p class="su-hint">Only the organiser sees your choice. They make the teams.</p>
         </div>
         <div class="su-field">
             <label for="${prefix}-rating">DUPR rating <span class="su-optional">(optional)</span></label>
             <input id="${prefix}-rating" name="duprRating" type="number" inputmode="decimal" min="1" max="8" step="0.001"
-                value="${duprRating != null ? esc(duprRating) : ''}" placeholder="e.g. 3.75">
+                value="${self?.duprRating != null ? esc(self.duprRating) : ''}" placeholder="e.g. 3.75">
             <p class="su-hint">Your doubles rating from the DUPR app. Shown on this page so players can find a partner at their level.</p>
         </div>`;
     }
 
     /** Adds the pairing fields from a form to a request body; returns an error message or ''. */
     function readPairing(form, fd, body) {
-        if (!form.elements.partnerRequest) return '';
-        body.partnerRequest = String(fd.get('partnerRequest') || '').trim();
+        if (!form.elements.partnerRequestId) return '';
+        const pick = String(fd.get('partnerRequestId') || '');
+        if (pick === OTHER_PARTNER) {
+            body.partnerRequestId = null;
+            body.partnerRequest = String(fd.get('partnerRequest') || '').trim();
+            if (!body.partnerRequest) return "Type your partner's name, or pick No preference.";
+        } else {
+            body.partnerRequestId = pick || null;
+            body.partnerRequest = null;
+        }
         const raw = String(fd.get('duprRating') || '').trim();
         if (raw) {
             const n = Number(raw);
@@ -282,7 +313,7 @@
                 · <a href="${esc(appUrl({ profile: true }))}">Edit profile</a></p>
             ${full ? '<div class="su-banner">All spots are taken — you will join the waitlist.</div>' : ''}
             <form id="su-me-form" novalidate>
-                ${sheet.pairing ? pairingFields('su-m', '', null) : ''}
+                ${sheet.pairing ? pairingFields('su-m', null) : ''}
                 <div class="su-field">
                     <span class="su-legend">Payment</span>
                     ${paymentChoices('su-mpay', 'UNPAID')}
@@ -318,7 +349,7 @@
                     <input id="su-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required value="${esc(last?.phone || '')}">
                 </div>
                 ${sheet.duprRequired ? duprField('su-dupr', last?.duprId) : ''}
-                ${sheet.pairing ? pairingFields('su-g', '', null) : ''}
+                ${sheet.pairing ? pairingFields('su-g', null) : ''}
                 <div class="su-field">
                     <span class="su-legend">Payment</span>
                     ${paymentChoices('su-pay', 'UNPAID')}
@@ -356,7 +387,7 @@
                     <div class="su-field"><label for="su-ephone">Phone number</label>
                         <input id="su-ephone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" value="${esc(e.phone)}"></div>
                     ${(sheet.duprRequired || e.duprId) && !isProfileEntry(e) ? duprField('su-edupr', e.duprId) : ''}
-                    ${sheet.pairing ? pairingFields('su-e', e.partnerRequest, e.duprRating) : ''}
+                    ${sheet.pairing ? pairingFields('su-e', e) : ''}
                     <div class="su-field"><span class="su-legend">Payment</span>${paymentChoices('su-epay', e.paymentStatus)}</div>
                     <div id="su-eutr-wrap" ${e.paymentStatus === 'UNPAID' ? 'hidden' : ''}>${utrField('su-eutr', e.utr)}</div>
                     <div class="su-error" id="su-edit-error" hidden></div>
@@ -488,7 +519,8 @@
         if (!form) return null;
         const fd = new FormData(form);
         return { name: fd.get('name'), phone: fd.get('phone'), duprId: fd.get('duprId'), pay: fd.get('su-pay'), utr: fd.get('utr'),
-            partnerRequest: fd.get('partnerRequest'), duprRating: fd.get('duprRating'), focus: document.activeElement?.id };
+            partnerRequestId: fd.get('partnerRequestId'), partnerRequest: fd.get('partnerRequest'), duprRating: fd.get('duprRating'),
+            focus: document.activeElement?.id };
     }
     function restoreDraft(draft) {
         const form = document.getElementById('su-form');
@@ -502,6 +534,11 @@
             document.getElementById('su-utr-wrap').hidden = draft.pay !== 'PAID';
         }
         if (draft.utr) form.elements.utr.value = draft.utr;
+        const pick = form.elements.partnerRequestId;
+        if (pick && draft.partnerRequestId && [...pick.options].some(o => o.value === draft.partnerRequestId)) {
+            pick.value = draft.partnerRequestId;
+            form.elements.partnerRequest.hidden = pick.value !== OTHER_PARTNER;
+        }
         if (draft.partnerRequest && form.elements.partnerRequest) form.elements.partnerRequest.value = draft.partnerRequest;
         if (draft.duprRating && form.elements.duprRating) form.elements.duprRating.value = draft.duprRating;
         if (draft.focus) document.getElementById(draft.focus)?.focus();
@@ -582,6 +619,14 @@
                 showFieldError('su-me-error', err.message);
             }
         });
+
+        // "Someone not enrolled yet…" opens the name box.
+        root.querySelectorAll('[data-partner-select]').forEach(sel => sel.addEventListener('change', () => {
+            const name = document.getElementById(`${sel.dataset.partnerSelect}-partner-name`);
+            if (!name) return;
+            name.hidden = sel.value !== OTHER_PARTNER;
+            if (!name.hidden) name.focus();
+        }));
 
         [['su-pay', 'su-utr-wrap'], ['su-epay', 'su-eutr-wrap'], ['su-mpay', 'su-mutr-wrap']].forEach(([radioName, wrapId]) => {
             root.querySelectorAll(`input[name="${radioName}"]`).forEach(r => r.addEventListener('change', () => {

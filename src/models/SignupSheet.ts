@@ -102,6 +102,11 @@ export interface SignupEntry {
   paymentVerified: boolean;
   /** Fixed-partner events: who the player would like to pair with, in their own words. */
   partnerRequest: string | null;
+  /**
+   * The enrolment they picked from those still looking for a partner (partnerRequest then
+   * holds that person's name). null when they typed someone not enrolled yet, or no one.
+   */
+  partnerRequestId: string | null;
   /** Self-reported DUPR doubles rating, e.g. 3.75. Not checked with DUPR. */
   duprRating: number | null;
   /** Fixed-partner events: the entry the organiser paired this one with (set on both). */
@@ -140,7 +145,7 @@ export type SheetInput = Partial<Pick<SignupSheet,
   | 'open' | 'duprRequired'>>;
 
 export type EntryInput = Partial<Pick<SignupEntry,
-  'name' | 'phone' | 'paymentStatus' | 'utr' | 'duprId' | 'partnerRequest' | 'duprRating'>>;
+  'name' | 'phone' | 'paymentStatus' | 'utr' | 'duprId' | 'partnerRequest' | 'partnerRequestId' | 'duprRating'>>;
 
 /** DUPR ratings run from 2.000 to 8.000; a little slack either side for new players. */
 export const DUPR_RATING_RANGE = { min: 1, max: 8 };
@@ -339,6 +344,12 @@ export function validateEntryInput(
     const r = cleanText(input.partnerRequest, SIGNUP_LIMITS.partnerRequest, 'Partner');
     if (!r.ok) return r;
     out.partnerRequest = r.value || null;
+  }
+  if (input.partnerRequestId !== undefined) {
+    if (input.partnerRequestId !== null && typeof input.partnerRequestId !== 'string') {
+      return { ok: false, error: 'Partner must be someone on this sheet' };
+    }
+    out.partnerRequestId = input.partnerRequestId || null;
   }
   if (input.duprRating !== undefined) {
     const r = parseDuprRating(input.duprRating);

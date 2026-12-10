@@ -631,6 +631,34 @@ describe('Signup sheet API', () => {
       expect((await call('POST', `/public/signups/${token}/entries`, { name: 'X', phone: '9000000009', duprRating: 12 })).status).toBe(400);
     });
 
+    it('lets a player pick their partner from those enrolled and still looking', async () => {
+      const ben = await enrol('Ben', '9000000002', { duprRating: 3.5 });
+      const asha = await enrol('Asha', '9000000001', { partnerRequestId: ben.id });
+      let entries = await ownerEntries();
+      expect(entries.find((e: any) => e.id === asha.id)).toMatchObject({ partnerRequestId: ben.id, partnerRequest: 'Ben' });
+
+      // Ben picks Asha back; the pick follows a rename.
+      await call('PATCH', `/public/signups/${token}/entries/${ben.id}`, { partnerRequestId: asha.id, name: 'Ben K' }, { 'X-Edit-Key': ben.key });
+      entries = await ownerEntries();
+      expect(entries.find((e: any) => e.id === ben.id)).toMatchObject({ partnerRequestId: asha.id });
+      expect(entries.find((e: any) => e.id === asha.id).partnerRequest).toBe('Ben K');
+
+      // Not yourself, not someone gone, not someone already in a team.
+      expect((await call('PATCH', `/public/signups/${token}/entries/${ben.id}`, { partnerRequestId: ben.id }, { 'X-Edit-Key': ben.key })).status).toBe(400);
+      expect((await call('POST', `/public/signups/${token}/entries`, { name: 'Cara', phone: '9000000003', partnerRequestId: 'nope' })).status).toBe(400);
+      await call('POST', `/events/${eventId}/signup/pairs`, { entryIds: [asha.id, ben.id] }, owner());
+      const late = await call('POST', `/public/signups/${token}/entries`, { name: 'Cara', phone: '9000000003', partnerRequestId: ben.id });
+      expect(late.status).toBe(400);
+      expect(late.json.error).toMatch(/Ben K already has a partner/);
+
+      // Or type someone not enrolled yet; the typed name clears an earlier pick.
+      const dev = await enrol('Dev', '9000000004', { partnerRequest: 'Eli' });
+      expect((await ownerEntries()).find((e: any) => e.id === dev.id)).toMatchObject({ partnerRequestId: null, partnerRequest: 'Eli' });
+      // Only the player and the organiser see the choice.
+      const anon = await call('GET', `/public/signups/${token}`);
+      expect(anon.json.entries.every((e: any) => e.partnerRequestId === null && e.partnerRequest === null)).toBe(true);
+    });
+
     it('lets the organiser pair, unpair and re-pair, and adds approved teams to the event', async () => {
       const a = await enrol('Asha', '9000000001', { duprRating: 4 });
       const b = await enrol('Ben', '9000000002', { duprRating: 3.5 });

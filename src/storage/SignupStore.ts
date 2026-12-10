@@ -96,6 +96,7 @@ export class SignupStore {
       'ALTER TABLE signup_entries ADD COLUMN dupr_rating REAL',
       'ALTER TABLE signup_entries ADD COLUMN paired_with_id TEXT',
       'ALTER TABLE signup_entries ADD COLUMN team_approved INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE signup_entries ADD COLUMN partner_request_id TEXT',
     ]) {
       try {
         await client.execute(sql);
@@ -159,6 +160,7 @@ export class SignupStore {
         approved: r.approved == null || Number(r.approved) !== 0,
         paymentVerified: r.payment_verified == null || Number(r.payment_verified) !== 0,
         partnerRequest: r.partner_request || null,
+        partnerRequestId: r.partner_request_id || null,
         duprRating: r.dupr_rating == null ? null : Number(r.dupr_rating),
         pairedWithId: r.paired_with_id || null,
         teamApproved: Number(r.team_approved) === 1,
@@ -209,8 +211,9 @@ export class SignupStore {
   private async saveEntry(e: SignupEntry): Promise<void> {
     await this.db().execute(
       `INSERT INTO signup_entries (id, event_id, name, phone, payment_status, edit_key_hash, created_at, updated_at, paid_at, source, player_id, utr, user_id, dupr_id,
-         approved, payment_verified, partner_request, dupr_rating, paired_with_id, team_approved)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         approved, payment_verified, partner_request, dupr_rating, paired_with_id, team_approved,
+         partner_request_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          name = excluded.name,
          phone = excluded.phone,
@@ -226,10 +229,12 @@ export class SignupStore {
          partner_request = excluded.partner_request,
          dupr_rating = excluded.dupr_rating,
          paired_with_id = excluded.paired_with_id,
-         team_approved = excluded.team_approved`,
+         team_approved = excluded.team_approved,
+         partner_request_id = excluded.partner_request_id`,
       [e.id, e.eventId, e.name, e.phone, e.paymentStatus, e.editKeyHash, e.createdAt, e.updatedAt, e.paidAt,
         e.source, e.playerId, e.utr, e.userId, e.duprId, e.approved ? 1 : 0, e.paymentVerified ? 1 : 0,
-        e.partnerRequest, e.duprRating, e.pairedWithId, e.teamApproved ? 1 : 0],
+        e.partnerRequest, e.duprRating, e.pairedWithId, e.teamApproved ? 1 : 0,
+        e.partnerRequestId],
     );
   }
 
@@ -379,6 +384,7 @@ export class SignupStore {
       approved: false,
       paymentVerified: false,
       partnerRequest: input.partnerRequest ?? null,
+      partnerRequestId: input.partnerRequestId ?? null,
       duprRating: input.duprRating ?? null,
       pairedWithId: null,
       teamApproved: false,
@@ -387,6 +393,13 @@ export class SignupStore {
     };
     const writes: Array<Promise<unknown>> = [];
     if (replaced) {
+      // Anyone who asked to pair with the replaced row now asks for this entry.
+      for (const other of map.values()) {
+        if (other.partnerRequestId !== replaced.id) continue;
+        const next = { ...other, partnerRequestId: entry.id, updatedAt: now };
+        map.set(other.id, next);
+        writes.push(this.saveEntry(next));
+      }
       // Keep the team the replaced row was in: the partner now points at this entry.
       const mate = replaced.pairedWithId ? map.get(replaced.pairedWithId) : undefined;
       if (mate) {
@@ -611,6 +624,7 @@ export class SignupStore {
         approved: true, // the organiser added them
         paymentVerified: false,
         partnerRequest: null,
+        partnerRequestId: null,
         duprRating: null,
         pairedWithId: null,
         teamApproved: false,
