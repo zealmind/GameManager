@@ -23,9 +23,8 @@ router.post('/', authenticate, async (req: AuthenticatedRequest, res) => {
     if (!name) {
       return res.status(400).json({ error: 'Missing required field: name' });
     }
-    const normalizedDuprId =
-      duprId == null || String(duprId).trim() === '' ? undefined : String(duprId).trim();
-    const player = await db.createPlayer(name, req.user!.id, normalizedDuprId);
+    // createPlayer upper-cases and strips spaces from the DUPR ID.
+    const player = await db.createPlayer(name, req.user!.id, duprId == null ? undefined : String(duprId));
     res.status(201).json(player);
   } catch (err: any) {
     if (err?.message?.includes('already exists') || err?.message?.includes('cannot be empty')) {

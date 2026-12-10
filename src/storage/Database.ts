@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { SignupStore } from './SignupStore';
 import { PlayerProfileStore } from './PlayerProfileStore';
 import { OrganizerAccessStore } from './OrganizerAccessStore';
+import { normalizeDuprId } from '../utils/dupr';
 
 type ShareAccess = { token: string; permission: 'viewer' | 'moderator'; invitedBy: string; createdAt: string };
 
@@ -581,12 +582,27 @@ export class Database {
       this.eventRegistrations.clear();
 
       const playerRows = await this.client.execute('SELECT id, name, nick_name, owner_id, dupr_id FROM players');
+      const duprFixes: Player[] = [];
+      const duprSeen = new Set<string>(); // ownerId + normalized DUPR ID
       for (const row of playerRows.rows as any[]) {
         const player = new Player(row.name as string, row.id as string);
         player.ownerId = row.owner_id ?? undefined;
-        if (row.dupr_id) player.duprId = row.dupr_id as string;
+        const stored = (row.dupr_id as string | null) ?? '';
+        let dupr = normalizeDuprId(stored);
+        // Older rows were saved only trimmed; two of one owner's players may differ only by case.
+        // Keep the first, drop the DUPR ID from the other rather than fail to start.
+        const seenKey = `${player.ownerId ?? ''}|${dupr}`;
+        if (dupr && duprSeen.has(seenKey)) {
+          console.warn(`Player ${player.id} ("${player.name}"): DUPR ID "${stored}" duplicates another of the owner's players; cleared`);
+          dupr = '';
+        }
+        if (dupr) duprSeen.add(seenKey);
+        if (dupr) player.duprId = dupr;
+        // Write back rows whose stored value changes (blank '' becomes NULL).
+        if ((player.duprId ?? null) !== (row.dupr_id ?? null)) duprFixes.push(player);
         this.players.set(player.id, player);
       }
+      if (duprFixes.length > 0) await this.batch(duprFixes.map(p => this.playerUpsertStmt(p)));
 
       const eventRows = await this.client.execute(
         'SELECT id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city, source, leaderboard_review FROM events'
@@ -792,7 +808,7 @@ export class Database {
     excludePlayerId?: string
   ): void {
     const nameKey = name.trim().toLowerCase();
-    const duprKey = duprId ? duprId.trim().toLowerCase() : '';
+    const duprKey = normalizeDuprId(duprId);
 
     for (const p of this.players.values()) {
       if (p.ownerId !== ownerId) continue;
@@ -801,8 +817,8 @@ export class Database {
       if (p.name.trim().toLowerCase() === nameKey) {
         throw new Error(`Player "${name.trim()}" already exists`);
       }
-      if (duprKey && p.duprId && p.duprId.trim().toLowerCase() === duprKey) {
-        throw new Error(`DUPR ID "${duprId!.trim()}" already exists`);
+      if (duprKey && normalizeDuprId(p.duprId) === duprKey) {
+        throw new Error(`DUPR ID "${duprKey}" already exists`);
       }
     }
   }
@@ -810,7 +826,7 @@ export class Database {
   async createPlayer(name: string, ownerId: string, duprId?: string): Promise<Player> {
     const trimmedName = name.trim();
     if (!trimmedName) throw new Error('Player name cannot be empty');
-    const trimmedDuprId = duprId?.trim() || undefined;
+    const trimmedDuprId = normalizeDuprId(duprId) || undefined;
     this.assertUniquePlayerIdentity(ownerId, trimmedName, trimmedDuprId);
 
     const player = new Player(trimmedName);
@@ -834,8 +850,7 @@ export class Database {
 
     let nextDuprId: string | undefined = player.duprId;
     if (updates.duprId !== undefined) {
-      const trimmed = updates.duprId == null ? '' : String(updates.duprId).trim();
-      nextDuprId = trimmed || undefined;
+      nextDuprId = normalizeDuprId(updates.duprId == null ? '' : String(updates.duprId)) || undefined;
     }
 
     this.assertUniquePlayerIdentity(player.ownerId || '', nextName, nextDuprId, playerId);
@@ -857,10 +872,10 @@ export class Database {
 
   // Prefers the owner's own player, then falls back to any shared (DUPR) player.
   findPlayerByDuprId(duprId: string, ownerId?: string): Player | undefined {
-    const key = duprId.trim().toLowerCase();
+    const key = normalizeDuprId(duprId);
     if (!key) return undefined;
     const matches = Array.from(this.players.values()).filter(
-      p => !!p.duprId && p.duprId.trim().toLowerCase() === key
+      p => normalizeDuprId(p.duprId) === key
     );
     return (ownerId && matches.find(p => p.ownerId === ownerId)) || matches[0];
   }

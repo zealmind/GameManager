@@ -15,6 +15,7 @@ import {
   type SignupEntry,
   type SignupSheet,
 } from '../models/SignupSheet';
+import { normalizeDuprId } from '../utils/dupr';
 
 const db = Database.getInstance();
 const store = SignupStore.getInstance();
@@ -28,8 +29,6 @@ const FORMAT_LABELS: Record<string, string> = {
 };
 
 const DUPR_REQUIRED_ERROR = 'This is a DUPR game — enter your DUPR ID to enrol';
-
-const normalizeDuprId =(id: string | undefined | null) => (id || '').trim().toUpperCase();
 
 function isOwnerOrModerator(event: any, req: any): boolean {
   const user = req.user as { id: string } | undefined;
@@ -233,7 +232,7 @@ router.post('/:eventId/signup/import', ...guards, ownerAction(async (event, req,
     const duprId = entry.duprId || '';
     // DUPR ID first (names vary: "Raj" vs "Raja K"), then name.
     let player = duprId
-      ? ownPlayers.find(p => !!p.duprId && p.duprId.trim().toUpperCase() === duprId)
+      ? ownPlayers.find(p => normalizeDuprId(p.duprId) === duprId)
       : undefined;
     player ??= ownPlayers.find(p => p.name.trim().toLowerCase() === key);
     if (player && duprId && !player.duprId) {

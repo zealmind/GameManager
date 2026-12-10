@@ -76,9 +76,8 @@ interface Stat {
   name: string;
 }
 
-export function normalizeDuprId(duprId: string | undefined): string {
-  return (duprId || '').trim().toUpperCase();
-}
+import { normalizeDuprId } from '../utils/dupr';
+export { normalizeDuprId };
 
 function cityKey(city: string | undefined): string {
   return (city || '').trim().toLowerCase();

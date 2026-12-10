@@ -1,5 +1,6 @@
 import type { createClient } from '@libsql/client';
 import type { PlayerProfile, ProfileInput } from '../models/PlayerProfile';
+import { normalizeDuprId } from '../utils/dupr';
 
 type Client = ReturnType<typeof createClient>;
 
@@ -29,17 +30,22 @@ export class PlayerProfileStore {
     `);
     this.profiles.clear();
     const rows = await client.execute('SELECT * FROM player_profiles');
+    const duprFixes: PlayerProfile[] = [];
     for (const r of rows.rows as any[]) {
-      this.profiles.set(r.user_id, {
+      const profile: PlayerProfile = {
         userId: r.user_id,
         name: r.name,
         phone: r.phone || '',
-        duprId: r.dupr_id || '',
+        duprId: normalizeDuprId(r.dupr_id),
         email: r.email || '',
         createdAt: r.created_at,
         updatedAt: r.updated_at,
-      });
+      };
+      // Profiles saved before DUPR IDs were upper-cased: store the normalized form.
+      if (profile.duprId && profile.duprId !== r.dupr_id) duprFixes.push(profile);
+      this.profiles.set(r.user_id, profile);
     }
+    for (const p of duprFixes) await this.write(p);
   }
 
   get(userId: string): PlayerProfile | undefined {
@@ -48,10 +54,10 @@ export class PlayerProfileStore {
 
   /** Another account's profile already using this DUPR ID (compared uppercased), if any. */
   findOtherByDuprId(duprId: string, userId: string): PlayerProfile | undefined {
-    const key = duprId.trim().toUpperCase();
+    const key = normalizeDuprId(duprId);
     if (!key) return undefined;
     for (const p of this.profiles.values()) {
-      if (p.userId !== userId && p.duprId.toUpperCase() === key) return p;
+      if (p.userId !== userId && p.duprId === key) return p;
     }
     return undefined;
   }
@@ -63,10 +69,18 @@ export class PlayerProfileStore {
     const profile: PlayerProfile = {
       userId,
       ...input,
+      duprId: normalizeDuprId(input.duprId),
       email,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
+    await this.write(profile);
+    this.profiles.set(userId, profile);
+    return profile;
+  }
+
+  private async write(profile: PlayerProfile): Promise<void> {
+    if (!this.client) throw new Error('PlayerProfileStore not initialised');
     await this.client.execute(
       `INSERT INTO player_profiles (user_id, name, phone, dupr_id, email, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -78,8 +92,6 @@ export class PlayerProfileStore {
          updated_at = excluded.updated_at`,
       [profile.userId, profile.name, profile.phone, profile.duprId, profile.email, profile.createdAt, profile.updatedAt],
     );
-    this.profiles.set(userId, profile);
-    return profile;
   }
 
   /** Test helper. */
