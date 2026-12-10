@@ -77,17 +77,30 @@ body {
     gap: 8px;
 }
 /* Guest enrol: folded by default; the whole heading row is the toggle. */
-.su-guest > summary { list-style: none; cursor: pointer; }
-.su-guest > summary::-webkit-details-marker { display: none; }
-.su-guest > summary h2 { margin-bottom: 0; align-items: center; }
-.su-guest > summary h2::after {
+/* Folded cards (guest enrol; payment and Your enrolment once paid): the heading row is the toggle. */
+.su-guest > summary, .su-fold > summary { list-style: none; cursor: pointer; }
+.su-guest > summary::-webkit-details-marker, .su-fold > summary::-webkit-details-marker { display: none; }
+.su-guest > summary h2, .su-fold > summary h2 { margin-bottom: 0; align-items: center; }
+.su-guest > summary h2::after, .su-fold > summary h2::after {
     content: ''; width: 8px; height: 8px; flex: 0 0 auto;
     border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
     transform: rotate(45deg); transition: transform .15s; margin-right: 4px;
 }
-.su-guest[open] > summary h2::after { transform: rotate(-135deg); }
-.su-guest[open] > summary { margin-bottom: 10px; }
-.su-guest > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; border-radius: 4px; }
+.su-guest[open] > summary h2::after, .su-fold[open] > summary h2::after { transform: rotate(-135deg); }
+.su-guest[open] > summary, .su-fold[open] > summary { margin-bottom: 10px; }
+.su-guest > summary:focus-visible, .su-fold > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; border-radius: 4px; }
+.su-fold-note { display: block; margin-top: 2px; font-size: 13px; font-weight: 600; color: var(--success); }
+
+/* Event card once enrolled: schedule and venue only, the rest under More details. */
+.su-more { margin-top: 8px; }
+.su-more > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--primary); }
+.su-more[open] > summary { margin-bottom: 8px; }
+
+/* Partner list: the next step, and Request to pair on each row. */
+.su-next { font-size: 13px; line-height: 1.45; background: var(--primary-soft); color: var(--text); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+.su-req-btn { width: auto; min-height: 36px; padding: 6px 10px; font-size: 13px; flex-shrink: 0; }
+.su-req { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex-shrink: 0; }
+.su-req-done { font-size: 12px; font-weight: 700; color: var(--success); }
 .su-card h2 .su-count { text-transform: none; letter-spacing: 0; font-weight: 600; color: var(--text); }
 
 /* Event header */

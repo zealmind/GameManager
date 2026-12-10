@@ -13,6 +13,10 @@
     let editingId = null;
     let payingId = null; // entry whose "I've paid" form is open
     let guestOpen = false; // guest enrol section unfolded (kept across refreshes)
+    // Once enrolled, settled cards fold away; these remember what the player unfolded.
+    let moreOpen = false;  // event details beyond schedule and venue
+    let payOpen = false;   // payment card after paying
+    let mineOpen = false;  // "Your enrolment" after paying
     let busy = false;
 
     // ---------- storage (per device) ----------
@@ -144,38 +148,9 @@
         </div>`;
     }
 
-    /** Fixed-partner events: who you'd like to play with, and your DUPR rating to help pairing. */
-    const OTHER_PARTNER = '__other';
-
-    /**
-     * Who you'd like to pair with: anyone enrolled who has no partner yet (with their rating),
-     * or a name typed in for someone not enrolled yet. `self` is the entry being edited.
-     */
-    function pairingFields(prefix, self) {
-        const choices = state.entries
-            .filter(o => !o.pairedWithId && (!self || o.id !== self.id))
-            .sort((a, b) => (b.duprRating ?? -1) - (a.duprRating ?? -1) || a.name.localeCompare(b.name));
-        // Keep an earlier pick listed even if the organiser has since paired them with someone else.
-        const earlier = self?.partnerRequestId && !choices.some(o => o.id === self.partnerRequestId)
-            ? state.entries.find(o => o.id === self.partnerRequestId) : null;
-        if (earlier) choices.unshift(earlier);
-        const selected = self?.partnerRequestId || (self?.partnerRequest ? OTHER_PARTNER : '');
-        const option = (value, label) => `<option value="${esc(value)}"${value === selected ? ' selected' : ''}>${esc(label)}</option>`;
+    /** Fixed-partner events: your DUPR rating, shown so players can find a partner at their level. */
+    function ratingField(prefix, self) {
         return `<div class="su-field">
-            <label for="${prefix}-partner">Who do you want to pair with? <span class="su-optional">(optional)</span></label>
-            <select id="${prefix}-partner" name="partnerRequestId" data-partner-select="${prefix}">
-                ${option('', 'No preference — the organiser will pair me')}
-                ${choices.length ? `<optgroup label="Enrolled, looking for a partner">
-                    ${choices.map(o => option(o.id, `${o.name}${o.duprRating != null ? ` · DUPR ${o.duprRating}` : ''}`)).join('')}
-                </optgroup>` : ''}
-                ${option(OTHER_PARTNER, 'Someone not enrolled yet…')}
-            </select>
-            <input id="${prefix}-partner-name" name="partnerRequest" autocomplete="off" maxlength="60" class="su-partner-name"
-                value="${esc(selected === OTHER_PARTNER ? self.partnerRequest : '')}" placeholder="Your partner's name"
-                ${selected === OTHER_PARTNER ? '' : 'hidden'}>
-            <p class="su-hint">Only the organiser sees your choice. They make the teams.</p>
-        </div>
-        <div class="su-field">
             <label for="${prefix}-rating">DUPR rating <span class="su-optional">(optional)</span></label>
             <input id="${prefix}-rating" name="duprRating" type="number" inputmode="decimal" min="1" max="8" step="0.001"
                 value="${self?.duprRating != null ? esc(self.duprRating) : ''}" placeholder="e.g. 3.75">
@@ -183,18 +158,9 @@
         </div>`;
     }
 
-    /** Adds the pairing fields from a form to a request body; returns an error message or ''. */
-    function readPairing(form, fd, body) {
-        if (!form.elements.partnerRequestId) return '';
-        const pick = String(fd.get('partnerRequestId') || '');
-        if (pick === OTHER_PARTNER) {
-            body.partnerRequestId = null;
-            body.partnerRequest = String(fd.get('partnerRequest') || '').trim();
-            if (!body.partnerRequest) return "Type your partner's name, or pick No preference.";
-        } else {
-            body.partnerRequestId = pick || null;
-            body.partnerRequest = null;
-        }
+    /** Adds the rating from a form to a request body; returns an error message or ''. */
+    function readRating(form, fd, body) {
+        if (!form.elements.duprRating) return '';
         const raw = String(fd.get('duprRating') || '').trim();
         if (raw) {
             const n = Number(raw);
@@ -241,16 +207,25 @@
             const maps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`;
             facts.push(`<div class="su-fact">${ICONS.pin}<a class="su-map-link" href="${esc(maps)}" target="_blank" rel="noopener">${esc(place)}</a></div>`);
         }
+        // Once enrolled, only the schedule and venue stay in view; the rest folds under More details.
+        const compact = myEntries().length > 0;
+        const extra = [];
+        const more = compact ? extra : facts;
         if (sheet.format) {
-            facts.push(`<div class="su-fact">${ICONS.format}<span>${esc(sheet.format)}${sheet.duprRequired ? ' · <strong>DUPR game</strong>' : ''}</span></div>`);
+            more.push(`<div class="su-fact">${ICONS.format}<span>${esc(sheet.format)}${sheet.duprRequired ? ' · <strong>DUPR game</strong>' : ''}</span></div>`);
         } else if (sheet.duprRequired) {
-            facts.push(`<div class="su-fact">${ICONS.format}<strong>DUPR game</strong></div>`);
+            more.push(`<div class="su-fact">${ICONS.format}<strong>DUPR game</strong></div>`);
         }
-        if (sheet.fee) facts.push(`<div class="su-fact">${ICONS.fee}<span>${esc(sheet.fee)}</span></div>`);
+        if (sheet.fee) more.push(`<div class="su-fact">${ICONS.fee}<span>${esc(sheet.fee)}</span></div>`);
+        const details = sheet.details ? `<div class="su-details">${esc(sheet.details)}</div>` : '';
         return `<section class="su-card su-hero">
             <h1>${esc(sheet.title)}</h1>
             ${facts.length ? `<div class="su-facts">${facts.join('')}</div>` : ''}
-            ${sheet.details ? `<div class="su-details">${esc(sheet.details)}</div>` : ''}
+            ${compact && (extra.length || details) ? `<details class="su-more" id="su-more"${moreOpen ? ' open' : ''}>
+                <summary>More details</summary>
+                ${extra.length ? `<div class="su-facts">${extra.join('')}</div>` : ''}
+                ${details}
+            </details>` : details}
         </section>`;
     }
 
@@ -260,8 +235,14 @@
         const upiId = findUpiId(sheet.paymentInfo);
         // A note that is just the UPI ID would repeat what the UPI ID row shows.
         const note = sheet.paymentInfo.trim() === upiId ? '' : sheet.paymentInfo;
-        return `<section class="su-card">
-            <h2>Payment</h2>
+        // Paid: fold the QR code away, still there if they want it again.
+        const mine = myEntries();
+        const settled = mine.length > 0 && mine.every(e => e.paymentStatus !== 'UNPAID');
+        const open = settled ? `<details class="su-card su-fold" id="su-pay-fold"${payOpen ? ' open' : ''}>
+            <summary><h2>Payment</h2><span class="su-fold-note">✓ ${esc(mine.length > 1 ? 'All paid' : PAYMENT_LABELS[mine[0].paymentStatus])}</span></summary>`
+            : `<section class="su-card">
+            <h2>Payment</h2>`;
+        return `${open}
             <div class="su-pay">
                 ${sheet.fee ? `<div class="su-amount">
                     <span class="su-amount-label">Amount to pay</span>
@@ -275,7 +256,19 @@
                 </div>` : ''}
                 ${note ? `<div class="su-pay-info">${esc(note)}</div>` : ''}
             </div>
-        </section>`;
+        ${settled ? '</details>' : '</section>'}`;
+    }
+
+    /** Enrolments this visitor can manage (signed in, or made from this device). */
+    function myEntries() {
+        return state.entries.filter(e => e.mine);
+    }
+
+    /** The visitor's own enrolment that asks for a partner: their profile's, else the first from this device. */
+    function requesterEntry() {
+        const mine = myEntries();
+        const own = state.me && state.me.enrolledEntryId ? mine.find(e => e.id === state.me.enrolledEntryId) : null;
+        return own || mine.find(e => !e.pairedWithId) || null;
     }
 
     function hasProfile() {
@@ -313,7 +306,7 @@
                 · <a href="${esc(appUrl({ profile: true }))}">Edit profile</a></p>
             ${full ? '<div class="su-banner">All spots are taken — you will join the waitlist.</div>' : ''}
             <form id="su-me-form" novalidate>
-                ${sheet.pairing ? pairingFields('su-m', null) : ''}
+                ${sheet.pairing ? ratingField('su-m', null) : ''}
                 <div class="su-field">
                     <span class="su-legend">Payment</span>
                     ${paymentChoices('su-mpay', 'UNPAID')}
@@ -349,7 +342,7 @@
                     <input id="su-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required value="${esc(last?.phone || '')}">
                 </div>
                 ${sheet.duprRequired ? duprField('su-dupr', last?.duprId) : ''}
-                ${sheet.pairing ? pairingFields('su-g', null) : ''}
+                ${sheet.pairing ? ratingField('su-g', null) : ''}
                 <div class="su-field">
                     <span class="su-legend">Payment</span>
                     ${paymentChoices('su-pay', 'UNPAID')}
@@ -365,7 +358,9 @@
     function partnerLine(e) {
         const mate = e.pairedWithId ? state.entries.find(o => o.id === e.pairedWithId) : null;
         if (mate) return `Partner: ${mate.name}${e.teamApproved ? ' · team approved' : ' · waiting for the organiser to approve the team'}`;
-        return e.partnerRequest ? `Looking for a partner · you asked for ${e.partnerRequest}` : 'Looking for a partner · the organiser will pair you';
+        return e.partnerRequest
+            ? `Looking for a partner · you requested ${e.partnerRequest}; the organiser decides`
+            : 'Looking for a partner · request a pair from the list below';
     }
 
     function renderMine(sheet) {
@@ -378,8 +373,15 @@
             if (e.paymentStatus !== 'PAID') return `Waitlist #${waitPos.get(e.id)} · pay to confirm your spot`;
             return `Waitlist #${waitPos.get(e.id)} · all spots are taken`;
         };
-        return `<section class="su-card">
-            <h2>Your enrolment${mine.length > 1 ? 's' : ''}</h2>
+        // Paid and nothing being changed: fold to one line so the next step stands out.
+        const busyHere = mine.some(e => e.id === editingId || e.id === payingId);
+        const fold = !busyHere && mine.every(e => e.paymentStatus !== 'UNPAID');
+        const title = `Your enrolment${mine.length > 1 ? 's' : ''}`;
+        const summary = mine.length === 1 ? `${mine[0].name} · ${standing(mine[0]).split(' · ')[0]}` : `${mine.length} enrolled`;
+        return `${fold ? `<details class="su-card su-fold" id="su-mine-fold"${mineOpen ? ' open' : ''}>
+            <summary><h2>${title}</h2><span class="su-fold-note">${esc(summary)}</span></summary>`
+            : `<section class="su-card">
+            <h2>${title}</h2>`}
             ${mine.map(e => editingId === e.id ? `
                 <form class="su-mine" data-edit-form="${esc(e.id)}" novalidate>
                     <div class="su-field"><label for="su-ename">Name</label>
@@ -387,7 +389,7 @@
                     <div class="su-field"><label for="su-ephone">Phone number</label>
                         <input id="su-ephone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" value="${esc(e.phone)}"></div>
                     ${(sheet.duprRequired || e.duprId) && !isProfileEntry(e) ? duprField('su-edupr', e.duprId) : ''}
-                    ${sheet.pairing ? pairingFields('su-e', e) : ''}
+                    ${sheet.pairing ? ratingField('su-e', e) : ''}
                     <div class="su-field"><span class="su-legend">Payment</span>${paymentChoices('su-epay', e.paymentStatus)}</div>
                     <div id="su-eutr-wrap" ${e.paymentStatus === 'UNPAID' ? 'hidden' : ''}>${utrField('su-eutr', e.utr)}</div>
                     <div class="su-error" id="su-edit-error" hidden></div>
@@ -426,7 +428,7 @@
                         <button type="button" class="su-link-btn su-btn-danger-text" data-withdraw="${esc(e.id)}">Withdraw</button>
                     </div>` : ''}
                 </div>`).join('')}
-        </section>`;
+        ${fold ? '</details>' : '</section>'}`;
     }
 
     function rowHtml(e, n) {
@@ -469,14 +471,54 @@
                     </div>
                 </li>`).join('')}</ul>` : '<p class="su-empty">No teams yet. The organiser pairs players up.</p>'}
         </section>
-        ${lone.length ? `<section class="su-card">
+        ${lone.length ? `<section class="su-card" id="su-looking">
             <h2>Looking for a partner <span class="su-count">${lone.length}</span></h2>
-            <p class="su-hint">Sorted by DUPR rating (self-reported). Tell the organiser who you'd like to play with.</p>
+            ${lookingHint(sheet, lone)}
             <ul class="su-list">${lone.map((e, i) => `<li class="su-row">
                 <span class="su-num">${i + 1}</span>
                 ${member(e)}
+                ${requestButton(sheet, e)}
             </li>`).join('')}</ul>
         </section>` : ''}`;
+    }
+
+    /** What to do next in the partner list, for a visitor who is enrolled and not yet in a team. */
+    function lookingHint(sheet, lone) {
+        const me = requesterEntry();
+        if (!me || me.pairedWithId || !sheet.open) {
+            return '<p class="su-hint">Sorted by DUPR rating (self-reported). The organiser makes the teams.</p>';
+        }
+        const asked = me.partnerRequestId ? state.entries.find(o => o.id === me.partnerRequestId) : null;
+        if (asked) {
+            return `<div class="su-next">You requested <strong>${esc(asked.name)}</strong> as your partner. The organiser decides the teams — you can change your request below.</div>`;
+        }
+        const others = lone.filter(o => o.id !== me.id).length;
+        return others
+            ? '<div class="su-next"><strong>Next step:</strong> tap <strong>Request to pair</strong> next to the player you would like to play with. You can request one player; the organiser decides the teams.</div>'
+            : '<div class="su-next">No one else is looking for a partner yet. Check back later, or the organiser will pair you.</div>';
+    }
+
+    function requestButton(sheet, e) {
+        const me = requesterEntry();
+        if (!sheet.open || !me || me.pairedWithId || e.id === me.id || e.mine) return '';
+        if (me.partnerRequestId === e.id) {
+            return `<div class="su-req">
+                <span class="su-req-done">Requested ✓</span>
+                <button type="button" class="su-link-btn" data-cancel-request="${esc(me.id)}">Cancel</button>
+            </div>`;
+        }
+        return `<button type="button" class="su-btn su-btn-secondary su-req-btn" data-request="${esc(e.id)}" data-from="${esc(me.id)}">Request to pair</button>`;
+    }
+
+    /** After enrolling or paying: take the player to what comes next. */
+    function focusNextStep() {
+        const me = requesterEntry();
+        const looking = document.getElementById('su-looking');
+        if (state.sheet.pairing && me && !me.pairedWithId && !me.partnerRequestId && looking) {
+            looking.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
     }
 
     function renderList(sheet) {
@@ -519,8 +561,7 @@
         if (!form) return null;
         const fd = new FormData(form);
         return { name: fd.get('name'), phone: fd.get('phone'), duprId: fd.get('duprId'), pay: fd.get('su-pay'), utr: fd.get('utr'),
-            partnerRequestId: fd.get('partnerRequestId'), partnerRequest: fd.get('partnerRequest'), duprRating: fd.get('duprRating'),
-            focus: document.activeElement?.id };
+            duprRating: fd.get('duprRating'), focus: document.activeElement?.id };
     }
     function restoreDraft(draft) {
         const form = document.getElementById('su-form');
@@ -534,12 +575,6 @@
             document.getElementById('su-utr-wrap').hidden = draft.pay !== 'PAID';
         }
         if (draft.utr) form.elements.utr.value = draft.utr;
-        const pick = form.elements.partnerRequestId;
-        if (pick && draft.partnerRequestId && [...pick.options].some(o => o.value === draft.partnerRequestId)) {
-            pick.value = draft.partnerRequestId;
-            form.elements.partnerRequest.hidden = pick.value !== OTHER_PARTNER;
-        }
-        if (draft.partnerRequest && form.elements.partnerRequest) form.elements.partnerRequest.value = draft.partnerRequest;
         if (draft.duprRating && form.elements.duprRating) form.elements.duprRating.value = draft.duprRating;
         if (draft.focus) document.getElementById(draft.focus)?.focus();
     }
@@ -596,7 +631,7 @@
             const body = { paymentStatus: fd.get('su-mpay') || 'UNPAID' };
             const utr = String(fd.get('utr') || '').trim();
             if (body.paymentStatus === 'PAID' && utr) body.utr = utr;
-            const pairErr = readPairing(form, fd, body);
+            const pairErr = readRating(form, fd, body);
             if (pairErr) return showFieldError('su-me-error', pairErr);
             const done = setBusy(form.querySelector('button[type=submit]'), 'Enrolling…');
             try {
@@ -608,7 +643,7 @@
                 toast(!me?.waitlisted ? "You're enrolled!"
                     : me.paymentStatus === 'PAID' ? "You're on the waitlist — all spots are taken"
                     : "You're on the waitlist — pay to confirm your spot");
-                window.scrollTo({ top: 0, behavior: 'smooth' });
+                focusNextStep();
             } catch (err) {
                 done();
                 if (err.status === 401) {
@@ -620,13 +655,33 @@
             }
         });
 
-        // "Someone not enrolled yet…" opens the name box.
-        root.querySelectorAll('[data-partner-select]').forEach(sel => sel.addEventListener('change', () => {
-            const name = document.getElementById(`${sel.dataset.partnerSelect}-partner-name`);
-            if (!name) return;
-            name.hidden = sel.value !== OTHER_PARTNER;
-            if (!name.hidden) name.focus();
+        // Remember what the player unfolds, across background refreshes.
+        document.getElementById('su-more')?.addEventListener('toggle', (ev) => { moreOpen = ev.target.open; });
+        document.getElementById('su-pay-fold')?.addEventListener('toggle', (ev) => { payOpen = ev.target.open; });
+        document.getElementById('su-mine-fold')?.addEventListener('toggle', (ev) => { mineOpen = ev.target.open; });
+
+        const sendRequest = async (btn, fromId, partnerRequestId, message) => {
+            if (busy) return;
+            const done = setBusy(btn, '…');
+            try {
+                state = await api(`/entries/${encodeURIComponent(fromId)}`, {
+                    method: 'PATCH', body: { partnerRequestId }, editKey: keyFor(fromId),
+                });
+                done();
+                render();
+                toast(message);
+            } catch (err) { done(); toast(err.message); }
+        };
+        root.querySelectorAll('[data-request]').forEach(btn => btn.addEventListener('click', () => {
+            const from = state.entries.find(e => e.id === btn.dataset.from);
+            const to = state.entries.find(e => e.id === btn.dataset.request);
+            if (!from || !to) return;
+            const earlier = from.partnerRequestId ? state.entries.find(e => e.id === from.partnerRequestId) : null;
+            if (earlier && !confirm(`You can request one partner. Replace your request for ${earlier.name} with ${to.name}?`)) return;
+            sendRequest(btn, from.id, to.id, `Requested ${to.name} — the organiser decides the teams`);
         }));
+        root.querySelectorAll('[data-cancel-request]').forEach(btn => btn.addEventListener('click', () =>
+            sendRequest(btn, btn.dataset.cancelRequest, null, 'Pair request cancelled')));
 
         [['su-pay', 'su-utr-wrap'], ['su-epay', 'su-eutr-wrap'], ['su-mpay', 'su-mutr-wrap']].forEach(([radioName, wrapId]) => {
             root.querySelectorAll(`input[name="${radioName}"]`).forEach(r => r.addEventListener('change', () => {
@@ -649,7 +704,7 @@
                 if (!body.duprId) return showFieldError('su-form-error', 'This is a DUPR game — please enter your DUPR ID.');
                 if (!DUPR_ID_RE.test(body.duprId)) return showFieldError('su-form-error', 'DUPR ID should be 4 to 20 letters or digits.');
             }
-            const pairErr = readPairing(form, fd, body);
+            const pairErr = readRating(form, fd, body);
             if (pairErr) return showFieldError('su-form-error', pairErr);
             const done = setBusy(form.querySelector('button[type=submit]'), 'Enrolling…');
             try {
@@ -665,7 +720,7 @@
                 toast(!me?.waitlisted ? `${body.name} is enrolled!`
                     : me.paymentStatus === 'PAID' ? `${body.name} is on the waitlist — all spots are taken`
                     : `${body.name} is on the waitlist — pay to confirm the spot`);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
+                focusNextStep();
             } catch (err) {
                 done();
                 showFieldError('su-form-error', err.message);
@@ -692,7 +747,7 @@
                 if (!body.duprId && state.sheet.duprRequired) return showFieldError('su-edit-error', 'This is a DUPR game — please enter your DUPR ID.');
                 if (body.duprId && !DUPR_ID_RE.test(body.duprId)) return showFieldError('su-edit-error', 'DUPR ID should be 4 to 20 letters or digits.');
             }
-            const pairErr = readPairing(form, fd, body);
+            const pairErr = readRating(form, fd, body);
             if (pairErr) return showFieldError('su-edit-error', pairErr);
             const done = setBusy(form.querySelector('button[type=submit]'), 'Saving…');
             try {
@@ -702,6 +757,7 @@
                 done();
                 render();
                 toast('Enrolment updated');
+                focusNextStep();
             } catch (err) {
                 done();
                 showFieldError('su-edit-error', err.message);
@@ -729,6 +785,7 @@
                 done();
                 render();
                 toast(state.entries.find(e => e.id === id)?.waitlisted ? 'Marked as paid — all spots are taken, you are on the waitlist' : 'Marked as paid — you are enrolled!');
+                focusNextStep();
             } catch (err) {
                 done();
                 showFieldError('su-paid-error', err.message);

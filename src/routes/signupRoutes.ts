@@ -235,6 +235,9 @@ function resolvePartnerChoice(
   if (!picked) return { ok: false, error: 'That player is no longer enrolled — pick someone else' };
   if (picked.id === selfId) return { ok: false, error: 'Pick someone other than yourself' };
   const current = selfId ? store.getEntry(eventId, selfId) : undefined;
+  if (current?.pairedWithId && current.pairedWithId !== picked.id) {
+    return { ok: false, error: 'You already have a partner — ask the organiser to change teams' };
+  }
   // Re-saving an earlier pick is fine even if the organiser has since paired them elsewhere.
   if (picked.pairedWithId && picked.pairedWithId !== selfId && current?.partnerRequestId !== picked.id) {
     return { ok: false, error: `${picked.name} already has a partner — pick someone else` };

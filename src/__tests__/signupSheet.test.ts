@@ -650,6 +650,11 @@ describe('Signup sheet API', () => {
       const late = await call('POST', `/public/signups/${token}/entries`, { name: 'Cara', phone: '9000000003', partnerRequestId: ben.id });
       expect(late.status).toBe(400);
       expect(late.json.error).toMatch(/Ben K already has a partner/);
+      // Once in a team, a player can't request someone else.
+      const eve = await enrol('Eve', '9000000005');
+      const busy = await call('PATCH', `/public/signups/${token}/entries/${ben.id}`, { partnerRequestId: eve.id }, { 'X-Edit-Key': ben.key });
+      expect(busy.status).toBe(400);
+      expect(busy.json.error).toMatch(/already have a partner/);
 
       // Or type someone not enrolled yet; the typed name clears an earlier pick.
       const dev = await enrol('Dev', '9000000004', { partnerRequest: 'Eli' });
