@@ -96,6 +96,15 @@ body {
 .su-more > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--primary); }
 .su-more[open] > summary { margin-bottom: 8px; }
 
+/* Unpaid enrolment: the reason they're waitlisted, blinking just above "I've paid". */
+.su-pay-alert {
+    margin-top: 10px; padding: 8px 10px; border-radius: 8px;
+    font-size: 13px; font-weight: 700; color: var(--warning); background: var(--warning-soft);
+    animation: su-blink 1.2s ease-in-out infinite;
+}
+@keyframes su-blink { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .su-pay-alert { animation: none; } }
+
 /* Partner list: the next step, and Request to pair on each row. */
 .su-next { font-size: 13px; line-height: 1.45; background: var(--primary-soft); color: var(--text); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
 /* .su-btn is full width and comes later in this file, so this needs the extra class to win. */

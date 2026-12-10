@@ -15,7 +15,6 @@
     let guestOpen = false; // guest enrol section unfolded (kept across refreshes)
     // Once enrolled, settled cards fold away; these remember what the player unfolded.
     let moreOpen = false;  // event details beyond schedule and venue
-    let payOpen = false;   // payment card after paying
     let mineOpen = false;  // "Your enrolment" after paying
     let busy = false;
 
@@ -235,14 +234,11 @@
         const upiId = findUpiId(sheet.paymentInfo);
         // A note that is just the UPI ID would repeat what the UPI ID row shows.
         const note = sheet.paymentInfo.trim() === upiId ? '' : sheet.paymentInfo;
-        // Paid: fold the QR code away, still there if they want it again.
+        // Everything this visitor enrolled is paid: nothing left to pay, so no payment card.
         const mine = myEntries();
-        const settled = mine.length > 0 && mine.every(e => e.paymentStatus !== 'UNPAID');
-        const open = settled ? `<details class="su-card su-fold" id="su-pay-fold"${payOpen ? ' open' : ''}>
-            <summary><h2>Payment</h2><span class="su-fold-note">✓ ${esc(mine.length > 1 ? 'All paid' : PAYMENT_LABELS[mine[0].paymentStatus])}</span></summary>`
-            : `<section class="su-card">
-            <h2>Payment</h2>`;
-        return `${open}
+        if (mine.length > 0 && mine.every(e => e.paymentStatus !== 'UNPAID')) return '';
+        return `<section class="su-card" id="su-payment">
+            <h2>Payment</h2>
             <div class="su-pay">
                 ${sheet.fee ? `<div class="su-amount">
                     <span class="su-amount-label">Amount to pay</span>
@@ -256,7 +252,7 @@
                 </div>` : ''}
                 ${note ? `<div class="su-pay-info">${esc(note)}</div>` : ''}
             </div>
-        ${settled ? '</details>' : '</section>'}`;
+        </section>`;
     }
 
     /** Enrolments this visitor can manage (signed in, or made from this device). */
@@ -370,7 +366,7 @@
         const waitPos = new Map(state.entries.filter(e => e.waitlisted).map((e, i) => [e.id, i + 1]));
         const standing = (e) => {
             if (!e.waitlisted) return `Enrolled · spot #${enrolledPos.get(e.id)}`;
-            if (e.paymentStatus !== 'PAID') return `Waitlist #${waitPos.get(e.id)} · pay to confirm your spot`;
+            if (e.paymentStatus === 'UNPAID') return `Waitlist #${waitPos.get(e.id)}`; // the notice below says why
             return `Waitlist #${waitPos.get(e.id)} · all spots are taken`;
         };
         // Paid and nothing being changed: fold to one line so the next step stands out.
@@ -422,6 +418,8 @@
                                 <button type="submit" class="su-btn">Mark as paid</button>
                             </div>
                         </form>` : ''}
+                    ${sheet.open && payingId !== e.id && e.paymentStatus === 'UNPAID' ? `
+                        <div class="su-pay-alert" role="status">You are waitlisted until you make the payment</div>` : ''}
                     ${sheet.open && payingId !== e.id ? `<div class="su-mine-actions">
                         ${e.paymentStatus !== 'PAID' ? `<button type="button" class="su-link-btn" data-mark-paid="${esc(e.id)}">I've paid</button>` : ''}
                         <button type="button" class="su-link-btn" data-edit="${esc(e.id)}">Edit</button>
@@ -547,9 +545,9 @@
             ${renderHero(sheet)}
             ${sheet.open ? '' : `<div class="su-banner" role="status">${esc(sheet.closedReason || 'Signups are closed.')}</div>`}
             ${renderMine(sheet)}
-            ${renderPayment(sheet)}
             ${renderMeCard(sheet)}
             ${renderEnrolForm(sheet)}
+            ${renderPayment(sheet)}
             ${renderList(sheet)}
             <p class="su-footer">Only the organiser sees full phone numbers.<br>You can edit enrolments made from this device${hasProfile() ? ', or your own from any device' : ''}.<br>
                 <a href="${esc(hasProfile() ? appUrl({ profile: true }) : appUrl())}">${hasProfile() ? 'Your player profile' : 'Sign in to GameManager'}</a></p>`;
@@ -658,7 +656,6 @@
 
         // Remember what the player unfolds, across background refreshes.
         document.getElementById('su-more')?.addEventListener('toggle', (ev) => { moreOpen = ev.target.open; });
-        document.getElementById('su-pay-fold')?.addEventListener('toggle', (ev) => { payOpen = ev.target.open; });
         document.getElementById('su-mine-fold')?.addEventListener('toggle', (ev) => { mineOpen = ev.target.open; });
 
         const sendRequest = async (btn, fromId, partnerRequestId, message) => {
