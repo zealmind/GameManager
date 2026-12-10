@@ -419,7 +419,7 @@
                             </div>
                         </form>` : ''}
                     ${sheet.open && payingId !== e.id && e.paymentStatus === 'UNPAID' ? `
-                        <div class="su-pay-alert" role="status">You are waitlisted until you make the payment</div>` : ''}
+                        <div class="su-pay-alert" role="status" data-pay-alert="${esc(e.id)}">You are waitlisted until you make the payment</div>` : ''}
                     ${sheet.open && payingId !== e.id ? `<div class="su-mine-actions">
                         ${e.paymentStatus !== 'PAID' ? `<button type="button" class="su-link-btn" data-mark-paid="${esc(e.id)}">I've paid</button>` : ''}
                         <button type="button" class="su-link-btn" data-edit="${esc(e.id)}">Edit</button>
@@ -510,7 +510,17 @@
     }
 
     /** After enrolling or paying: take the player to what comes next. */
-    function focusNextStep() {
+    function focusNextStep(entryId) {
+        // Not paid yet: paying is the next step. Bring the waitlisted notice to the top, with the
+        // Payment card (QR code, UPI ID) right below it.
+        const entry = entryId ? state.entries.find(e => e.id === entryId) : null;
+        const alert = entry && entry.paymentStatus === 'UNPAID'
+            ? root.querySelector(`[data-pay-alert="${CSS.escape(entry.id)}"]`) : null;
+        if (alert && document.getElementById('su-payment')) {
+            const top = alert.getBoundingClientRect().top + window.scrollY - 12;
+            window.scrollTo({ top, behavior: 'smooth' });
+            return;
+        }
         const me = requesterEntry();
         const looking = document.getElementById('su-looking');
         if (state.sheet.pairing && me && !me.pairedWithId && !me.partnerRequestId && looking) {
@@ -642,7 +652,7 @@
                 toast(!me?.waitlisted ? "You're enrolled!"
                     : me.paymentStatus === 'PAID' ? "You're on the waitlist — all spots are taken"
                     : "You're on the waitlist — pay to confirm your spot");
-                focusNextStep();
+                focusNextStep(res.entryId);
             } catch (err) {
                 done();
                 if (err.status === 401) {
@@ -718,7 +728,7 @@
                 toast(!me?.waitlisted ? `${body.name} is enrolled!`
                     : me.paymentStatus === 'PAID' ? `${body.name} is on the waitlist — all spots are taken`
                     : `${body.name} is on the waitlist — pay to confirm the spot`);
-                focusNextStep();
+                focusNextStep(res.entryId);
             } catch (err) {
                 done();
                 showFieldError('su-form-error', err.message);
@@ -755,7 +765,7 @@
                 done();
                 render();
                 toast('Enrolment updated');
-                focusNextStep();
+                focusNextStep(id);
             } catch (err) {
                 done();
                 showFieldError('su-edit-error', err.message);
