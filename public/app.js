@@ -492,6 +492,7 @@ function renderSuperUserBar(user) {
                 <button class="btn btn-secondary btn-sm" id="organizer-requests-btn">Organiser requests <span class="review-count" id="organizer-pending-count"></span></button>
                 <button class="btn btn-secondary btn-sm" id="leaderboard-review-btn">Leaderboard approvals <span class="review-count" id="review-pending-count"></span></button>
                 <button class="btn btn-secondary btn-sm" id="import-results-btn">Import results (DUPR sheet)</button>
+                <button class="btn btn-secondary btn-sm" id="duplicate-players-btn">Duplicate players</button>
             </div>` : ''}
         </div>`;
 }
@@ -559,6 +560,7 @@ async function wireSuperUserBar(user) {
     if (exitBtn) exitBtn.addEventListener('click', exitActAs);
     if (user.impersonator) loadActAsStats(user.id);
     document.getElementById('import-results-btn')?.addEventListener('click', openImportResultsModal);
+    document.getElementById('duplicate-players-btn')?.addEventListener('click', openDuplicatePlayersModal);
     const organizerBtn = document.getElementById('organizer-requests-btn');
     if (organizerBtn) {
         organizerBtn.addEventListener('click', openOrganizerRequestsModal);
@@ -1007,6 +1009,41 @@ function getPlayerLabel(player, nickNameMap, showNickNames) {
 function withDuprId(label, player) {
     if (!player?.duprId) return label;
     return `${label} - ${player.duprId}`;
+}
+
+const ACCOUNT_LOOKUP_MIN_CHARS = 3;
+
+/**
+ * Debounced search for people who signed up themselves (organisers only). Calls onResults(matches, query)
+ * for the latest query only; matches are [] for short queries, share-link users and errors.
+ */
+function createAccountLookup(onResults, delayMs = 250) {
+    let timer = null;
+    let seq = 0;
+    return (query) => {
+        clearTimeout(timer);
+        const mine = ++seq;
+        const q = (query || '').trim();
+        if (q.length < ACCOUNT_LOOKUP_MIN_CHARS || !getToken()) {
+            onResults([], q);
+            return;
+        }
+        timer = setTimeout(async () => {
+            const results = await api(`${API_BASE}/players/lookup?q=${encodeURIComponent(q)}`).catch(() => []);
+            if (mine === seq) onResults(Array.isArray(results) ? results : [], q);
+        }, delayMs);
+    };
+}
+
+/** A signed-up player found by DUPR ID, phone or email is an exact match for what was typed. */
+function isExactAccountMatch(player, query) {
+    const q = query.trim().toLowerCase();
+    return player.matchedBy !== 'name' || player.name.trim().toLowerCase() === q;
+}
+
+function accountPlayerLabelHtml(player) {
+    const hint = player.contactHint ? ` <span class="account-hint">${escapeHtml(player.contactHint)}</span>` : '';
+    return `${escapeHtml(withDuprId(player.name, player))} <span class="badge badge-account">Signed up</span>${hint}`;
 }
 
 function getPlayerDisplayName(player, nickNameMap, showNickNames, statusMap) {
@@ -2124,17 +2161,21 @@ async function loadEnrolments() {
             const when = [e.date && new Date(`${e.date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }),
                 e.time && clock(e.time), [e.venue, e.city].filter(Boolean).join(', ')].filter(Boolean).join(' · ');
             const standing = e.ended ? 'Ended' : e.waitlisted ? 'Waitlist' : 'Enrolled';
+            // Events an organiser added you to may have no signup link to open.
+            const tag = e.token ? 'a' : 'div';
+            const href = e.token ? ` href="signup.html?s=${encodeURIComponent(e.token)}"` : '';
             return `
-                <a class="list-item enrolment-item${e.ended ? ' is-ended' : ''}" href="signup.html?s=${encodeURIComponent(e.token)}">
+                <${tag} class="list-item enrolment-item${e.ended ? ' is-ended' : ''}"${href}>
                     <div style="flex:1">
                         <div class="list-item-title">${escapeHtml(e.title)}</div>
-                        <div class="list-item-meta">${escapeHtml(when || 'Date to be announced')}</div>
+                        <div class="list-item-meta">${escapeHtml(when || (e.addedByOrganizer ? '' : 'Date to be announced'))}</div>
+                        ${e.addedByOrganizer ? '<div class="list-item-meta">Added by the organiser</div>' : ''}
                     </div>
                     <div class="enrolment-status">
                         <span class="enrolment-standing enrolment-${standing.toLowerCase()}">${standing}</span>
                         <span class="text-muted">${ENROLMENT_LABELS[e.paymentStatus] || ''}</span>
                     </div>
-                </a>`;
+                </${tag}>`;
         }).join('');
     } catch (err) {
         list.innerHTML = `<div class="text-danger">Could not load your enrolments: ${escapeHtml(err.message)}</div>`;
@@ -2239,6 +2280,52 @@ function openOrganizerRequestsModal() {
     }
 
     overlay.querySelectorAll('.review-tab').forEach(t => t.addEventListener('click', () => { current = t.dataset.status; load(); }));
+    load();
+}
+
+// ---------- Super user: organisers' players that look like someone who signed up ----------
+
+function openDuplicatePlayersModal() {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay active';
+    overlay.innerHTML = `
+        <div class="modal review-modal">
+            <div class="modal-header">
+                <div class="modal-title">Duplicate players</div>
+                <button class="modal-close" aria-label="Close">&times;</button>
+            </div>
+            <p class="text-muted" style="font-size:13px; margin:0 0 10px;">Players organisers added who have the same DUPR ID, phone or email as someone who signed up. Linking keeps their past games and counts them for that person; players with no events are replaced outright.</p>
+            <div id="duplicate-players-list" class="review-list">Loading…</div>
+        </div>`;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    overlay.querySelector('.modal-close').addEventListener('click', close);
+    closeOnBackdropClick(overlay, close);
+    const list = overlay.querySelector('#duplicate-players-list');
+
+    async function load() {
+        list.innerHTML = 'Loading…';
+        try {
+            const groups = await api(`${API_BASE}/players/duplicates`);
+            if (!groups.length) {
+                list.innerHTML = '<div class="text-muted" style="padding:16px 0; text-align:center;">No likely duplicates.</div>';
+                return;
+            }
+            list.innerHTML = groups.map(g => `
+                <div class="review-item">
+                    <div class="review-title">${accountPlayerLabelHtml(g.account)}</div>
+                    ${g.players.map(p => `
+                        <div class="player-link-row">
+                            ${escapeHtml(withDuprId(p.name, p))}
+                            <span class="account-hint">by ${escapeHtml(p.owner)} · ${MATCHED_BY_LABELS[p.matchedBy] || p.matchedBy} · ${p.events} event${p.events === 1 ? '' : 's'}</span>
+                            <button type="button" class="link-btn" data-link="${p.id}" data-user-id="${escapeHtml(g.account.userId)}" data-name="${escapeHtml(g.account.name)}" data-from="${escapeHtml(p.name)}">Link</button>
+                        </div>`).join('')}
+                </div>`).join('');
+            bindPlayerLinkButtons(list, load);
+        } catch (err) {
+            list.innerHTML = `<div class="text-danger">${escapeHtml(err.message)}</div>`;
+        }
+    }
     load();
 }
 
@@ -5565,11 +5652,46 @@ function openAddPlayersModal(eventId, selectedIds) {
     let allPlayers = [];
     let selected = new Set(selectedIds);
     let searchQuery = '';
+    // Signed-up players matching the search, fetched from the server (not in allPlayers).
+    let accountMatches = [];
+    let accountQuery = ''; // the search accountMatches answer
+    const runAccountLookup = createAccountLookup((results, q) => {
+        accountMatches = results;
+        accountQuery = q;
+        renderPlayerCheckboxes();
+    });
 
     api(`${API_BASE}/players/all`).then(players => {
         allPlayers = players;
         renderPlayerCheckboxes();
     });
+
+    // Keep a picked signed-up player in allPlayers so it stays listed under "Selected".
+    function rememberAccountPick(id) {
+        const match = accountMatches.find(p => p.id === id);
+        if (match && !allPlayers.some(p => p.id === id)) allPlayers.push(match);
+    }
+
+    function bindCheckboxes(container) {
+        container.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+            cb.addEventListener('change', (e) => {
+                if (e.target.checked) {
+                    selected.add(e.target.value);
+                    rememberAccountPick(e.target.value);
+                } else {
+                    selected.delete(e.target.value);
+                }
+            });
+        });
+    }
+
+    function playerRowHtml(p) {
+        return `
+            <label class="player-checkbox-row">
+                <input type="checkbox" value="${p.id}" ${selected.has(p.id) ? 'checked' : ''}>
+                <span>${p.account ? accountPlayerLabelHtml(p) : escapeHtml(withDuprId(p.name, p))}</span>
+            </label>`;
+    }
 
     const MIN_SEARCH_CHARS = 3;
     const MAX_SEARCH_RESULTS = 30;
@@ -5603,10 +5725,12 @@ function openAddPlayersModal(eventId, selectedIds) {
             .map(x => x.p);
     }
 
+    // A signed-up player is preferred: they are the real person, not an organiser's copy.
     function findExactPlayerMatch(query) {
         const q = query.trim().toLowerCase();
         if (!q) return null;
-        return allPlayers.find(p =>
+        const accountHit = accountQuery === query.trim() ? accountMatches.find(p => isExactAccountMatch(p, query)) : null;
+        return accountHit || allPlayers.find(p =>
             p.name.trim().toLowerCase() === q ||
             (p.duprId && String(p.duprId).trim().toLowerCase() === q)
         ) || null;
@@ -5637,50 +5761,36 @@ function openAddPlayersModal(eventId, selectedIds) {
 
     function renderPlayerCheckboxes() {
         const container = document.getElementById('available-players-list');
-        const filtered = getVisiblePlayers(searchQuery);
-        if (!allPlayers.length) {
-            container.innerHTML = '<div class="text-muted">No players yet. Type a name and press Enter or tap <strong>+</strong> to create one.</div>';
-            updateCreateBtn();
-            return;
-        }
         if (searchQuery.length < MIN_SEARCH_CHARS) {
-            const hint = `<div class="text-muted">Type at least ${MIN_SEARCH_CHARS} letters of a name or DUPR ID to search.</div>`;
+            const filtered = getVisiblePlayers(searchQuery);
+            const hint = allPlayers.length
+                ? `<div class="text-muted">Type at least ${MIN_SEARCH_CHARS} letters of a name, DUPR ID, phone or email to search.</div>`
+                : '<div class="text-muted">Search by name, DUPR ID, phone or email to find players who signed up, or type a name and press Enter or tap <strong>+</strong> to create one.</div>';
             const pickedHtml = filtered.length
-                ? `<div class="text-muted mt-2">Selected:</div>` + filtered.map(p => `
-                    <label class="player-checkbox-row">
-                        <input type="checkbox" value="${p.id}" checked>
-                        <span>${escapeHtml(withDuprId(p.name, p))}</span>
-                    </label>`).join('')
+                ? `<div class="text-muted mt-2">Selected:</div>` + filtered.map(playerRowHtml).join('')
                 : '';
             container.innerHTML = hint + createNewRowHtml() + pickedHtml;
-            container.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-                cb.addEventListener('change', (e) => {
-                    if (e.target.checked) selected.add(e.target.value);
-                    else selected.delete(e.target.value);
-                });
-            });
+            bindCheckboxes(container);
             bindCreateRow(container);
             updateCreateBtn();
             return;
         }
-        if (!filtered.length) {
+        const accountIds = new Set(accountMatches.map(p => p.id));
+        const filtered = getVisiblePlayers(searchQuery).filter(p => !accountIds.has(p.id));
+        if (!filtered.length && !accountMatches.length) {
             container.innerHTML = `<div class="text-muted">No matching players.</div>${createNewRowHtml()}`;
             bindCreateRow(container);
             updateCreateBtn();
             return;
         }
-        container.innerHTML = createNewRowHtml() + filtered.map(p => `
-            <label class="player-checkbox-row">
-                <input type="checkbox" value="${p.id}" ${selected.has(p.id) ? 'checked' : ''}>
-                <span>${escapeHtml(withDuprId(p.name, p))}</span>
-            </label>
-        `).join('');
-        container.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-            cb.addEventListener('change', (e) => {
-                if (e.target.checked) selected.add(e.target.value);
-                else selected.delete(e.target.value);
-            });
-        });
+        const accountHtml = accountMatches.length
+            ? `<div class="player-list-section-label">Signed-up players</div>` + accountMatches.map(playerRowHtml).join('')
+            : '';
+        const ownHtml = filtered.length
+            ? (accountMatches.length ? `<div class="player-list-section-label">Your players</div>` : '') + filtered.map(playerRowHtml).join('')
+            : '';
+        container.innerHTML = createNewRowHtml() + accountHtml + ownHtml;
+        bindCheckboxes(container);
         bindCreateRow(container);
         updateCreateBtn();
     }
@@ -5706,6 +5816,10 @@ function openAddPlayersModal(eventId, selectedIds) {
                         <label>DUPR ID <span class="text-muted">(optional)</span></label>
                         <input type="text" name="duprId" placeholder="e.g. 1234567890" autocomplete="off">
                     </div>
+                    <div class="form-group">
+                        <label>Phone <span class="text-muted">(optional, private)</span></label>
+                        <input type="tel" name="phone" placeholder="Helps match them if they sign up later" autocomplete="off">
+                    </div>
                     <p id="inline-create-player-error" class="auth-error hidden"></p>
                     <button type="submit" class="btn btn-primary">Create &amp; Select</button>
                 </form>
@@ -5726,11 +5840,12 @@ function openAddPlayersModal(eventId, selectedIds) {
             const fd = new FormData(e.target);
             const name = String(fd.get('name') || '').trim();
             const duprId = String(fd.get('duprId') || '').trim();
+            const phone = String(fd.get('phone') || '').trim();
             if (!name) return;
             try {
                 const player = await api(`${API_BASE}/players`, {
                     method: 'POST',
-                    body: JSON.stringify({ name, ...(duprId ? { duprId } : {}) })
+                    body: JSON.stringify({ name, ...(duprId ? { duprId } : {}), ...(phone ? { phone } : {}) })
                 });
                 allPlayers.push(player);
                 selected.add(player.id);
@@ -5764,6 +5879,7 @@ function openAddPlayersModal(eventId, selectedIds) {
     searchInput.addEventListener('input', () => {
         searchQuery = searchInput.value.trim();
         renderPlayerCheckboxes();
+        runAccountLookup(searchQuery);
     });
 
     searchInput.addEventListener('keydown', (e) => {
@@ -5776,6 +5892,7 @@ function openAddPlayersModal(eventId, selectedIds) {
         const existing = findExactPlayerMatch(query);
         if (existing) {
             selected.add(existing.id);
+            rememberAccountPick(existing.id);
             searchInput.value = '';
             searchQuery = '';
             renderPlayerCheckboxes();
@@ -5845,6 +5962,14 @@ function openAddTeamsModal(eventId) {
     const listEl = overlay.querySelector('#team-player-list');
     const previewEl = overlay.querySelector('#team-pair-preview');
     const confirmBtn = overlay.querySelector('#confirm-add-team');
+    // Signed-up players matching the search, fetched from the server (not in allPlayers).
+    let accountMatches = [];
+    let accountQuery = ''; // the search accountMatches answer
+    const runAccountLookup = createAccountLookup((results, q) => {
+        accountMatches = results;
+        accountQuery = q;
+        renderPlayerList();
+    });
 
     function playerMatchesQuery(player, query) {
         if (!query) return true;
@@ -5852,10 +5977,12 @@ function openAddTeamsModal(eventId) {
         return player.name.toLowerCase().includes(q) || (player.duprId && String(player.duprId).toLowerCase().includes(q));
     }
 
+    // A signed-up player is preferred: they are the real person, not an organiser's copy.
     function findExactPlayerMatch(query) {
         const q = query.trim().toLowerCase();
         if (!q) return null;
-        return allPlayers.find(p =>
+        const accountHit = accountQuery === query.trim() ? accountMatches.find(p => isExactAccountMatch(p, query)) : null;
+        return accountHit || allPlayers.find(p =>
             p.name.trim().toLowerCase() === q ||
             (p.duprId && String(p.duprId).trim().toLowerCase() === q)
         ) || null;
@@ -5899,6 +6026,9 @@ function openAddTeamsModal(eventId) {
     function renderPlayerList() {
         const query = searchInput.value.trim();
         const taken = selectedIds();
+        const accounts = query.length >= ACCOUNT_LOOKUP_MIN_CHARS
+            ? accountMatches.filter(p => !registeredIds.has(p.id) && !taken.has(p.id))
+            : [];
         const available = allPlayers
             .filter(p => !registeredIds.has(p.id) && !taken.has(p.id) && playerMatchesQuery(p, query))
             .sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }));
@@ -5913,11 +6043,11 @@ function openAddTeamsModal(eventId) {
                 </button>`
             : '';
 
-        if (!allPlayers.length) {
-            listEl.innerHTML = '<div class="team-player-empty">No players yet. Type a name and press Enter or tap <strong>+</strong> to create one.</div>';
+        if (!allPlayers.length && !query) {
+            listEl.innerHTML = '<div class="team-player-empty">Search by name, DUPR ID, phone or email to find players who signed up, or type a name and press Enter or tap <strong>+</strong> to create one.</div>';
             return;
         }
-        if (!available.length) {
+        if (!available.length && !accounts.length) {
             const emptyMsg = query
                 ? 'No matching players. Press Enter or tap <strong>+</strong> to create a new one.'
                 : (taken.size === 2
@@ -5928,13 +6058,19 @@ function openAddTeamsModal(eventId) {
             return;
         }
 
-        listEl.innerHTML = createRow + available.map(p =>
-            `<button type="button" class="team-player-option" data-player-id="${p.id}">${escapeHtml(withDuprId(p.name, p))}</button>`
-        ).join('');
+        const option = p =>
+            `<button type="button" class="team-player-option" data-player-id="${p.id}">${p.account ? accountPlayerLabelHtml(p) : escapeHtml(withDuprId(p.name, p))}</button>`;
+        const accountHtml = accounts.length
+            ? `<div class="player-list-section-label">Signed-up players</div>` + accounts.map(option).join('')
+            : '';
+        const ownHtml = available.length
+            ? (accounts.length ? `<div class="player-list-section-label">Your players</div>` : '') + available.map(option).join('')
+            : '';
+        listEl.innerHTML = createRow + accountHtml + ownHtml;
         listEl.querySelectorAll('.team-player-option').forEach(btn => {
             btn.addEventListener('click', () => {
-                const player = allPlayers.find(p => p.id === btn.dataset.playerId);
-                selectPlayer(player);
+                const id = btn.dataset.playerId;
+                selectPlayer(accounts.find(p => p.id === id) || allPlayers.find(p => p.id === id));
             });
         });
         listEl.querySelector('#team-create-row-btn')?.addEventListener('click', openCreatePlayerDialog);
@@ -5977,6 +6113,10 @@ function openAddTeamsModal(eventId) {
                         <label>DUPR ID <span class="text-muted">(optional)</span></label>
                         <input type="text" name="duprId" placeholder="e.g. 1234567890" autocomplete="off">
                     </div>
+                    <div class="form-group">
+                        <label>Phone <span class="text-muted">(optional, private)</span></label>
+                        <input type="tel" name="phone" placeholder="Helps match them if they sign up later" autocomplete="off">
+                    </div>
                     <p id="team-create-player-error" class="auth-error hidden"></p>
                     <button type="submit" class="btn btn-primary">Create &amp; Add to Pair</button>
                 </form>
@@ -5995,11 +6135,12 @@ function openAddTeamsModal(eventId) {
             const fd = new FormData(e.target);
             const name = String(fd.get('name') || '').trim();
             const duprId = String(fd.get('duprId') || '').trim();
+            const phone = String(fd.get('phone') || '').trim();
             if (!name) return;
             try {
                 const player = await api(`${API_BASE}/players`, {
                     method: 'POST',
-                    body: JSON.stringify({ name, ...(duprId ? { duprId } : {}) })
+                    body: JSON.stringify({ name, ...(duprId ? { duprId } : {}), ...(phone ? { phone } : {}) })
                 });
                 allPlayers.push(player);
                 selectPlayer(player);
@@ -6030,7 +6171,10 @@ function openAddTeamsModal(eventId) {
         listEl.innerHTML = `<div class="team-player-empty text-danger">${escapeHtml(err.message)}</div>`;
     });
 
-    searchInput.addEventListener('input', renderPlayerList);
+    searchInput.addEventListener('input', () => {
+        renderPlayerList();
+        runAccountLookup(searchInput.value);
+    });
     searchInput.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter') return;
         e.preventDefault();
@@ -6162,15 +6306,17 @@ function paintPlayersDirectory() {
     container.innerHTML = filtered.map(p => `
         <div class="list-item" data-player-id="${p.id}">
             <div style="flex:1">
-                <div class="list-item-title">${escapeHtml(p.name)}</div>
+                <div class="list-item-title">${escapeHtml(p.name)}${p.linkedTo ? ' <span class="badge badge-account">Signed up</span>' : ''}</div>
                 <div class="list-item-meta">${p.duprId ? `DUPR: ${escapeHtml(p.duprId)}` : 'No DUPR ID'}</div>
+                ${playerLinkHtml(p)}
             </div>
             <span class="delete-link delete-player-btn" data-player-id="${p.id}">Delete</span>
         </div>
     `).join('');
+    bindPlayerLinkButtons(container, loadPlayersList);
     container.querySelectorAll('.list-item').forEach(item => {
         item.addEventListener('click', async (e) => {
-            if (e.target.classList.contains('delete-player-btn')) return;
+            if (e.target.classList.contains('delete-player-btn') || e.target.closest('.player-link-row')) return;
             try {
                 const player = await api(`${API_BASE}/players/${item.dataset.playerId}`);
                 openEditPlayerModal(player);
@@ -6193,6 +6339,50 @@ function paintPlayersDirectory() {
             }
         });
     });
+}
+
+const MATCHED_BY_LABELS = { dupr: 'same DUPR ID', phone: 'same phone', email: 'same email', name: 'same name' };
+
+/** Who an organiser's player is linked to, or the signed-up players it may be, with Link / Unlink. */
+function playerLinkHtml(p) {
+    if (p.linkedTo) {
+        return `<div class="player-link-row">Linked to <strong>${escapeHtml(withDuprId(p.linkedTo.name, p.linkedTo))}</strong>
+            <button type="button" class="link-btn" data-unlink="${p.id}">Unlink</button></div>`;
+    }
+    return (p.suggestions || []).map(s => `
+        <div class="player-link-row">May be ${accountPlayerLabelHtml(s)} <span class="account-hint">(${MATCHED_BY_LABELS[s.matchedBy] || s.matchedBy})</span>
+            <button type="button" class="link-btn" data-link="${p.id}" data-user-id="${escapeHtml(s.userId)}" data-name="${escapeHtml(s.name)}" data-from="${escapeHtml(p.name)}">Link</button>
+        </div>`).join('');
+}
+
+function bindPlayerLinkButtons(container, reload) {
+    container.querySelectorAll('[data-link]').forEach(btn => btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const { link: playerId, userId, name, from } = btn.dataset;
+        if (!confirm(`Link "${from}" to ${name}, who signed up?\n\nTheir past games stay as they are and count for ${name}. You can unlink later.`)) return;
+        const restore = setButtonLoading(btn, '…');
+        try {
+            const r = await api(`${API_BASE}/players/${encodeURIComponent(playerId)}/link`, {
+                method: 'POST', body: JSON.stringify({ userId }),
+            });
+            showToast(r.merged ? `"${from}" replaced by ${name}` : `"${from}" linked to ${name}`);
+            reload();
+        } catch (err) {
+            if (typeof restore === 'function') restore();
+            showToast(err.message);
+        }
+    }));
+    container.querySelectorAll('[data-unlink]').forEach(btn => btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!confirm('Unlink this player from the signed-up player?')) return;
+        try {
+            await api(`${API_BASE}/players/${encodeURIComponent(btn.dataset.unlink)}/unlink`, { method: 'POST' });
+            showToast('Unlinked');
+            reload();
+        } catch (err) {
+            showToast(err.message);
+        }
+    }));
 }
 
 async function loadPlayersList() {

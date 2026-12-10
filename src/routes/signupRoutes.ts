@@ -231,19 +231,29 @@ router.post('/:eventId/signup/import', ...guards, ownerAction(async (event, req,
     const key = entry.name.toLowerCase();
     const duprId = entry.duprId || '';
     // DUPR ID first (names vary: "Raj" vs "Raja K"), then name.
-    let player = duprId
-      ? ownPlayers.find(p => normalizeDuprId(p.duprId) === duprId)
-      : undefined;
-    player ??= ownPlayers.find(p => p.name.trim().toLowerCase() === key);
+    const ownMatch = (duprId ? ownPlayers.find(p => normalizeDuprId(p.duprId) === duprId) : undefined)
+      ?? ownPlayers.find(p => p.name.trim().toLowerCase() === key);
+    if (entry.userId) {
+      // Enrolled while signed in: add the person's own (account) player, not an organiser copy —
+      // unless an earlier import already added them as the organiser's player.
+      if (ownMatch && event.getRegistration(ownMatch.id)) continue;
+      const account = await db.ensureAccountPlayer(entry.userId, { name: entry.name });
+      if (event.getRegistration(account.id)) continue;
+      event.addPlayer(account);
+      added.push(account.name);
+      continue;
+    }
+    let player = ownMatch;
     if (player && duprId && !player.duprId) {
       // Fill in a DUPR ID the organiser did not have yet.
       try { player = (await db.updatePlayer(player.id, { duprId })) ?? player; } catch { /* keep the player as is */ }
     }
     if (!player) {
       try {
-        player = await db.createPlayer(entry.name, userId, duprId || undefined);
+        player = await db.createPlayer(entry.name, userId, duprId || undefined, { phone: entry.phone });
       } catch {
-        player = await db.createPlayer(entry.name, userId); // DUPR ID clash: add without it
+        // DUPR ID clash: add without it
+        player = await db.createPlayer(entry.name, userId, undefined, { phone: entry.phone });
       }
       ownPlayers.push(player);
     }

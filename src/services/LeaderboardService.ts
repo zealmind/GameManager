@@ -139,7 +139,9 @@ function collectResultGames(events: Event[]): Array<ResultGame & { event: Event 
 export function buildLeaderboard(
   events: Event[],
   getPlayer: (playerId: string) => Player | undefined,
-  filters: LeaderboardFilters
+  filters: LeaderboardFilters,
+  /** The signed-up person's own player, so organisers' players linked to them count as them. */
+  getAccountPlayer: (userId: string) => Player | undefined = () => undefined
 ): LeaderboardResult {
   const all = collectResultGames(events);
 
@@ -161,9 +163,17 @@ export function buildLeaderboard(
     .filter(g => !wantCity || cityKey(g.event.city) === wantCity)
     .sort((a, b) => (a.playedAt.getTime() - b.playedAt.getTime()) || (a.order - b.order));
 
-  // Rating key: DUPR ID when present (merges organisers' copies), else the local player id.
+  // Rating key: one per person. A player tied to a signed-up account counts as that person
+  // (their DUPR ID, else their account); otherwise the DUPR ID merges organisers' copies; else the local id.
   const keyOf = (playerId: string): { key: string; listed: boolean; name: string } => {
     const player = getPlayer(playerId);
+    const account = player?.userId ? getAccountPlayer(player.userId) : undefined;
+    if (account) {
+      const dupr = normalizeDuprId(account.duprId);
+      return dupr
+        ? { key: `dupr:${dupr}`, listed: true, name: account.name }
+        : { key: `user:${account.userId}`, listed: false, name: account.name };
+    }
     const dupr = normalizeDuprId(player?.duprId);
     return dupr
       ? { key: `dupr:${dupr}`, listed: true, name: player!.name }

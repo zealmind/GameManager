@@ -60,25 +60,52 @@ router.get('/enrolments', authenticate, (req, res) => {
   const user = (req as any).user as AuthUser;
   const db = Database.getInstance();
   const today = new Date().toISOString().slice(0, 10);
-  const enrolments = SignupStore.getInstance().listUserEntries(user.id).map(({ sheet, entry }) => {
+  const store = SignupStore.getInstance();
+  const enrolments: Array<{
+    token: string | null; title: string; date: string | null; time: string | null; venue: string | null; city: string | null;
+    paymentStatus: string | null; waitlisted: boolean; ended: boolean; addedByOrganizer: boolean;
+  }> = store.listUserEntries(user.id).map(({ sheet, entry }) => {
     const event = db.getEvent(sheet.eventId);
     return {
       token: sheet.token,
       title: sheet.title,
-      date: sheet.date,
-      time: sheet.time,
-      venue: sheet.venue,
-      city: sheet.city,
+      date: sheet.date || null,
+      time: sheet.time || null,
+      venue: sheet.venue || null,
+      city: sheet.city || null,
       paymentStatus: entry.paymentStatus,
       waitlisted: entry.waitlisted,
       ended: !event || event.isEnded() || (!!sheet.date && sheet.date < today),
+      addedByOrganizer: false,
     };
   });
+  // Events an organiser put this person in (as their own player, or a player linked to them)
+  // without them enrolling through the signup link.
+  const seen = new Set(store.listUserEntries(user.id).map(({ sheet }) => sheet.eventId));
+  for (const p of db.getPlayersOfUser(user.id)) {
+    for (const event of db.eventsWithPlayer(p.id)) {
+      if (seen.has(event.id)) continue;
+      seen.add(event.id);
+      const sheet = store.getSheet(event.id);
+      enrolments.push({
+        token: sheet?.token ?? null,
+        title: sheet?.title || event.name,
+        date: sheet?.date || null,
+        time: sheet?.time || null,
+        venue: sheet?.venue || null,
+        city: sheet?.city || (event as any).city || null,
+        paymentStatus: null,
+        waitlisted: false,
+        ended: event.isEnded() || (!!sheet?.date && sheet.date < today),
+        addedByOrganizer: true,
+      });
+    }
+  }
   // Upcoming soonest first, then past events newest first; undated ones in between.
   enrolments.sort((a, b) => {
     if (a.ended !== b.ended) return a.ended ? 1 : -1;
     if (!a.date || !b.date) return a.date ? -1 : b.date ? 1 : 0;
-    return a.ended ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date);
+    return a.ended ? b.date.localeCompare(a.date!) : a.date.localeCompare(b.date!);
   });
   res.json({ enrolments });
 });

@@ -8,6 +8,7 @@ import { SignupStore } from './SignupStore';
 import { PlayerProfileStore } from './PlayerProfileStore';
 import { OrganizerAccessStore } from './OrganizerAccessStore';
 import { normalizeDuprId } from '../utils/dupr';
+import { emailKey, phoneKey } from '../utils/contact';
 
 type ShareAccess = { token: string; permission: 'viewer' | 'moderator'; invitedBy: string; createdAt: string };
 
@@ -876,6 +877,172 @@ export class Database {
     return player;
   }
 
+  /**
+   * Signed-up players matching what an organiser typed: exact DUPR ID, phone (last 10 digits) or email,
+   * or a name / word-in-name prefix. Exact contact matches come first.
+   */
+  findAccountPlayers(query: string, limit = 10): Array<{ player: Player; matchedBy: 'dupr' | 'phone' | 'email' | 'name' }> {
+    const q = query.replace(/\s+/g, ' ').trim();
+    if (q.length < 3) return [];
+    const dupr = normalizeDuprId(q);
+    const phone = /^[+\d\s()-]+$/.test(q) ? phoneKey(q) : '';
+    const email = q.includes('@') ? emailKey(q) : '';
+    const name = q.toLowerCase();
+    const rank = { dupr: 0, phone: 1, email: 2, name: 3 } as const;
+    const found: Array<{ player: Player; matchedBy: 'dupr' | 'phone' | 'email' | 'name' }> = [];
+    for (const p of this.players.values()) {
+      if (!Database.isAccountPlayer(p)) continue;
+      const pName = p.name.toLowerCase();
+      const matchedBy =
+        dupr && p.duprId === dupr ? 'dupr'
+        : phone && phoneKey(p.phone) === phone ? 'phone'
+        : email && emailKey(p.email) === email ? 'email'
+        : (pName.startsWith(name) || pName.split(' ').some(w => w.startsWith(name))) ? 'name'
+        : null;
+      if (matchedBy) found.push({ player: p, matchedBy });
+    }
+    return found
+      .sort((a, b) => rank[a.matchedBy] - rank[b.matchedBy] || a.player.name.localeCompare(b.player.name))
+      .slice(0, limit);
+  }
+
+  /** Whether an event's people may register this player: account players anywhere, others per visibility. */
+  canRegisterPlayer(player: Player, userId: string | undefined, eventOwnerId: string | undefined): boolean {
+    return Database.isAccountPlayer(player)
+      || this.isPlayerVisibleTo(player, userId)
+      || this.isPlayerVisibleTo(player, eventOwnerId);
+  }
+
+  // ---- Linking organisers' players to the people who signed up ----
+
+  /** Every row that is this person: their account player plus organisers' players linked to them. */
+  getPlayersOfUser(userId: string): Player[] {
+    return Array.from(this.players.values()).filter(p => p.userId === userId);
+  }
+
+  /** Events this player is registered in or has played a game in. */
+  eventsWithPlayer(playerId: string): Event[] {
+    const inGame = (g: Game) => g.players.team1.includes(playerId) || g.players.team2.includes(playerId);
+    return Array.from(this.events.values()).filter(e =>
+      e.players.has(playerId) || e.registrations.has(playerId)
+      || e.games.some(inGame) || e.gameHistory.some(inGame));
+  }
+
+  /**
+   * Signed-up players an organiser's (unlinked) player may be, best first:
+   * same DUPR ID, phone, email, then the same full name.
+   */
+  suggestAccountsFor(player: Player, limit = 5): Array<{ player: Player; matchedBy: 'dupr' | 'phone' | 'email' | 'name' }> {
+    if (player.userId) return [];
+    const dupr = normalizeDuprId(player.duprId);
+    const phone = phoneKey(player.phone);
+    const email = emailKey(player.email);
+    const name = player.name.replace(/\s+/g, ' ').trim().toLowerCase();
+    const rank = { dupr: 0, phone: 1, email: 2, name: 3 } as const;
+    const found: Array<{ player: Player; matchedBy: 'dupr' | 'phone' | 'email' | 'name' }> = [];
+    for (const p of this.players.values()) {
+      if (!Database.isAccountPlayer(p)) continue;
+      const matchedBy =
+        dupr && p.duprId === dupr ? 'dupr'
+        : phone && phoneKey(p.phone) === phone ? 'phone'
+        : email && emailKey(p.email) === email ? 'email'
+        : name && p.name.replace(/\s+/g, ' ').trim().toLowerCase() === name ? 'name'
+        : null;
+      if (matchedBy) found.push({ player: p, matchedBy });
+    }
+    return found
+      .sort((a, b) => rank[a.matchedBy] - rank[b.matchedBy] || a.player.name.localeCompare(b.player.name))
+      .slice(0, limit);
+  }
+
+  /**
+   * Record that an organiser's player is this signed-up person. A player with no events is simply
+   * removed (the account player replaces it); one with events keeps its id, so its games, registrations
+   * and partners stay intact, and is stamped with the account. Missing DUPR ID / phone are copied to the
+   * person's profile, never overwriting what they entered.
+   */
+  async linkPlayerToUser(
+    playerId: string,
+    userId: string
+  ): Promise<{ ok: true; player: Player; merged: boolean } | { ok: false; status: number; error: string }> {
+    const player = this.players.get(playerId);
+    if (!player) return { ok: false, status: 404, error: 'Player not found' };
+    if (Database.isAccountPlayer(player)) {
+      return { ok: false, status: 400, error: "This is a signed-up player's own player; only organisers' players can be linked" };
+    }
+    if (player.userId === userId) return { ok: true, player, merged: false };
+    if (player.userId) {
+      return { ok: false, status: 409, error: 'This player is already linked to someone else. Unlink it first.' };
+    }
+    const account = this.getAccountPlayer(userId);
+    if (!account) return { ok: false, status: 404, error: 'No signed-up player with this account' };
+
+    // The same person twice in one event would play against themselves: make the organiser fix that first.
+    const events = this.eventsWithPlayer(playerId);
+    for (const other of this.getPlayersOfUser(userId)) {
+      const clash = this.eventsWithPlayer(other.id).find(e => events.includes(e));
+      if (clash) {
+        return {
+          ok: false, status: 409,
+          error: `${player.name} and ${account.name} are both in "${clash.name}". Remove one of them from that event first.`,
+        };
+      }
+    }
+
+    await this.fillProfileGaps(userId, account, player);
+
+    if (events.length === 0) {
+      this.players.delete(playerId);
+      await this.client.execute('DELETE FROM players WHERE id = ?', [playerId]);
+      return { ok: true, player: account, merged: true };
+    }
+    player.userId = userId;
+    await this.savePlayer(player);
+    return { ok: true, player, merged: false };
+  }
+
+  /** Copy a DUPR ID / phone the organiser had onto the person's profile where the profile has none. */
+  private async fillProfileGaps(userId: string, account: Player, from: Player): Promise<void> {
+    const profiles = PlayerProfileStore.getInstance();
+    const profile = profiles.get(userId);
+    const current = { name: profile?.name ?? account.name, phone: profile?.phone ?? '', duprId: profile?.duprId ?? '' };
+    const next = { ...current };
+    const dupr = normalizeDuprId(from.duprId);
+    if (!next.duprId && dupr && !profiles.findOtherByDuprId(dupr, userId)) next.duprId = dupr;
+    if (!next.phone && phoneKey(from.phone)) next.phone = from.phone!.trim();
+    if (next.duprId === current.duprId && next.phone === current.phone) return;
+    await profiles.save(userId, profile?.email ?? account.email ?? '', next);
+  }
+
+  /** Undo a link: the organiser's player stands on its own again. */
+  async unlinkPlayer(playerId: string): Promise<{ ok: true; player: Player } | { ok: false; status: number; error: string }> {
+    const player = this.players.get(playerId);
+    if (!player) return { ok: false, status: 404, error: 'Player not found' };
+    if (!player.userId || Database.isAccountPlayer(player)) {
+      return { ok: false, status: 400, error: 'This player is not linked to a signed-up player' };
+    }
+    player.userId = undefined;
+    await this.savePlayer(player);
+    return { ok: true, player };
+  }
+
+  /**
+   * For super users: organisers' unlinked players that look like a signed-up person by DUPR ID, phone or
+   * email (name alone is too weak across organisers), grouped by that person.
+   */
+  findDuplicatePlayers(): Array<{ account: Player; players: Array<{ player: Player; matchedBy: 'dupr' | 'phone' | 'email' }> }> {
+    const byAccount = new Map<string, { account: Player; players: Array<{ player: Player; matchedBy: 'dupr' | 'phone' | 'email' }> }>();
+    for (const p of this.players.values()) {
+      if (p.userId) continue;
+      const best = this.suggestAccountsFor(p, 1)[0];
+      if (!best || best.matchedBy === 'name') continue;
+      const group = byAccount.get(best.player.id) ?? { account: best.player, players: [] };
+      group.players.push({ player: p, matchedBy: best.matchedBy });
+      byAccount.set(best.player.id, group);
+    }
+    return Array.from(byAccount.values()).sort((a, b) => a.account.name.localeCompare(b.account.name));
+  }
+
   /** The account's player, created from the account's name and email if it has none yet. */
   async ensureAccountPlayer(userId: string, account: { name: string; email?: string }): Promise<Player> {
     return this.getAccountPlayer(userId) ?? this.syncAccountPlayer(userId, account);
@@ -922,7 +1089,12 @@ export class Database {
     }
   }
 
-  async createPlayer(name: string, ownerId: string, duprId?: string): Promise<Player> {
+  async createPlayer(
+    name: string,
+    ownerId: string,
+    duprId?: string,
+    contact?: { phone?: string; email?: string }
+  ): Promise<Player> {
     const trimmedName = name.trim();
     if (!trimmedName) throw new Error('Player name cannot be empty');
     const trimmedDuprId = normalizeDuprId(duprId) || undefined;
@@ -931,6 +1103,9 @@ export class Database {
     const player = new Player(trimmedName);
     player.ownerId = ownerId;
     if (trimmedDuprId) player.duprId = trimmedDuprId;
+    // Kept only to match this player to an account later.
+    if (phoneKey(contact?.phone)) player.phone = contact!.phone!.trim();
+    if (emailKey(contact?.email).includes('@')) player.email = contact!.email!.trim();
     this.players.set(player.id, player);
     await this.savePlayer(player);
     return player;

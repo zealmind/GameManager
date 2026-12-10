@@ -407,9 +407,8 @@ async function resolveEventPlayer(
     if (!player) {
       return { error: 'Player not found', status: 404 };
     }
-    // Private players (no DUPR ID) are usable only by their owner's events.
-    const eventOwnerId = req.event?.ownerId;
-    if (!db.isPlayerVisibleTo(player, req.user?.id) && !db.isPlayerVisibleTo(player, eventOwnerId)) {
+    // Private players (no DUPR ID) are usable only by their owner's events; signed-up players by any.
+    if (!db.canRegisterPlayer(player, req.user?.id, req.event?.ownerId)) {
       return { error: 'Forbidden', status: 403 };
     }
     return player;

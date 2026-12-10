@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import { Database } from '../storage/Database';
 import { signJwt } from '../middleware/auth';
 import { OrganizerAccessStore } from '../storage/OrganizerAccessStore';
+import { PlayerProfileStore } from '../storage/PlayerProfileStore';
 import type { Game } from '../models/Game';
 import type { Event } from '../models/Event';
 import app from '../server';
@@ -89,6 +90,31 @@ describe('Public leaderboard', () => {
     expect(body.options.years).toEqual([2026]);
     // No DUPR IDs are exposed publicly.
     expect(JSON.stringify(body)).not.toMatch(/abc123|RAVI1/i);
+  });
+
+  it("counts organisers' players linked to a signed-up person as that person, under their name", async () => {
+    const meera = (await db.createUser('meera@test.local', 'Meera', 'local')).id;
+    await PlayerProfileStore.getInstance().save(meera, 'meera@test.local', { name: 'Meera Iyer', phone: '', duprId: 'MEE777' });
+    // Two organisers each added her without a DUPR ID, under different names.
+    const aliceCopy = await db.createPlayer('M. Iyer', aliceId);
+    const bobCopy = await db.createPlayer('Meera', bobId);
+    const [r, s, t] = await Promise.all(['Ravi', 'Sam', 'Tara'].map((n, i) => db.createPlayer(n, aliceId, `L${i}`)));
+    const e1 = await db.createEvent('Alice Event', 4, 1, aliceId);
+    finished(e1, [aliceCopy.id, r.id], [s.id, t.id], '2026-03-01T10:00:00Z', { scores: [11, 7] });
+    const e2 = await db.createEvent('Bob Event', 4, 1, bobId);
+    finished(e2, [bobCopy.id, s.id], [r.id, t.id], '2026-03-08T10:00:00Z', { scores: [11, 9] });
+
+    let all = [...(await getBoard()).body.ranked, ...(await getBoard()).body.provisional];
+    expect(all.some((e: any) => /Iyer|Meera/.test(e.name))).toBe(false); // no DUPR ID on either copy yet
+
+    e1.addPlayer(aliceCopy); e2.addPlayer(bobCopy);
+    expect((await db.linkPlayerToUser(aliceCopy.id, meera)).ok).toBe(true);
+    expect((await db.linkPlayerToUser(bobCopy.id, meera)).ok).toBe(true);
+    const body = (await getBoard()).body;
+    all = [...body.ranked, ...body.provisional];
+    expect(all.filter((e: any) => /Iyer|Meera/.test(e.name))).toEqual([
+      expect.objectContaining({ name: 'Meera Iyer', games: 2, wins: 2, events: 2 }),
+    ]);
   });
 
   it('filters by year, quarter, city and singles/doubles', async () => {

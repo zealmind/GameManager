@@ -354,7 +354,7 @@ describe('Signup sheet API', () => {
       expect((await call('POST', `/public/signups/${token}/entries/me`, {}, playerAuth)).status).toBe(201);
     });
 
-    it('matches event players by DUPR ID when adding enrolments', async () => {
+    it("adds a signed-in enrolment as the person's own player, not a new organiser copy", async () => {
       const existing = await db.createPlayer('Raja Kumar', ownerId, 'ABC123');
       const token = await createSheet();
       await call('PUT', '/me/profile', { name: 'Raja', duprId: 'abc123' }, playerAuth);
@@ -362,8 +362,26 @@ describe('Signup sheet API', () => {
 
       const r = await call('POST', `/events/${eventId}/signup/import`, {}, owner());
       expect(r.status).toBe(200);
-      expect(r.json.added).toEqual(['Raja Kumar']);
+      expect(r.json.added).toEqual(['Raja']);
       expect(db.getPlayersByOwner(ownerId).map(p => p.id)).toEqual([existing.id]);
+      const players = [...db.getEvent(eventId)!.players.values()];
+      expect(players).toHaveLength(1);
+      expect(players[0]).toMatchObject({ name: 'Raja', duprId: 'ABC123', ownerId: undefined });
+      expect(players[0].userId).toBeTruthy();
+
+      // Importing again adds nobody.
+      expect((await call('POST', `/events/${eventId}/signup/import`, {}, owner())).json.added).toEqual([]);
+    });
+
+    it('does not add a signed-in enrolment twice when an earlier import added them as the organiser player', async () => {
+      const existing = await db.createPlayer('Raja Kumar', ownerId, 'ABC123');
+      db.getEvent(eventId)!.addPlayer(existing);
+      const token = await createSheet();
+      await call('PUT', '/me/profile', { name: 'Raja', duprId: 'ABC123' }, playerAuth);
+      await call('POST', `/public/signups/${token}/entries/me`, { paymentStatus: 'PAID' }, playerAuth);
+      const r = await call('POST', `/events/${eventId}/signup/import`, {}, owner());
+      expect(r.json.added).toEqual([]);
+      expect(db.getEvent(eventId)!.players.size).toBe(1);
     });
   });
 
@@ -488,6 +506,8 @@ describe('Signup sheet API', () => {
     expect(r.status).toBe(200);
     expect(r.json.added).toEqual(['Asha', 'Ben']);
     expect(db.getEvent(eventId)!.players.size).toBe(2);
+    // Guests' phones are kept on the organiser's player so they can be matched when they sign up.
+    expect(db.getPlayersByOwner(ownerId).find(p => p.name === 'Asha')?.phone).toBe('9000000001');
     expect(r.json.entries.map((e: any) => e.inEvent)).toEqual([true, true, false]);
 
     const again = await call('POST', `/events/${eventId}/signup/import`, { includeWaitlist: true }, owner());

@@ -42,7 +42,7 @@ router.get('/', (req, res) => {
     const filters = parseFilters(req.query as Record<string, unknown>);
     if ('error' in filters) return res.status(400).json({ error: filters.error });
     const db = Database.getInstance();
-    const result = buildLeaderboard(db.getAllEvents(), id => db.getPlayer(id), filters);
+    const result = buildLeaderboard(db.getAllEvents(), id => db.getPlayer(id), filters, userId => db.getAccountPlayer(userId));
     res.set('Cache-Control', 'public, max-age=60');
     res.json(result);
   } catch (err) {

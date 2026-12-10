@@ -1,6 +1,11 @@
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
 import { Database } from '../storage/Database';
 import { PlayerProfileStore } from '../storage/PlayerProfileStore';
+import { OrganizerAccessStore } from '../storage/OrganizerAccessStore';
+import { signJwt } from '../middleware/auth';
 import { normalizeDuprId } from '../utils/dupr';
+import app from '../server';
 
 /** One person, one identity: DUPR IDs match whatever case or spacing they were typed in. */
 describe('Player identity', () => {
@@ -138,6 +143,228 @@ describe('Player identity', () => {
       const { id } = await newUser('Raj');
       await expect(db.createPlayer('Raj', id)).resolves.toMatchObject({ ownerId: id });
       expect(accountPlayersOf(id)).toHaveLength(1);
+    });
+  });
+
+  describe('Organisers finding signed-up players', () => {
+    let server: Server;
+    let base: string;
+    let n = 0;
+    const originalEnv = process.env.SUPER_USER_EMAILS;
+    let orgToken: string;
+    let orgId: string;
+    let asha: string;
+
+    beforeAll(async () => {
+      server = app.listen(0);
+      base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    afterAll(async () => {
+      process.env.SUPER_USER_EMAILS = originalEnv;
+      await new Promise(resolve => server.close(resolve));
+    });
+
+    beforeEach(async () => {
+      OrganizerAccessStore.getInstance().reset();
+      const orgEmail = `org-${Date.now()}-${n++}@test.local`;
+      process.env.SUPER_USER_EMAILS = orgEmail; // super users may organise
+      orgId = (await db.createUser(orgEmail, 'Org', 'local')).id;
+      orgToken = signJwt(orgId);
+      asha = (await db.createUser(`asha.k-${Date.now()}-${n++}@gmail.com`, 'Asha', 'local')).id;
+      await PlayerProfileStore.getInstance().save(asha, 'asha.k@gmail.com',
+        { name: 'Asha Krishnan', phone: '+91 98765 43210', duprId: 'ASH123' });
+    });
+
+    async function call(method: string, path: string, token?: string, body?: unknown) {
+      const res = await fetch(`${base}${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const json: any = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
+      return { status: res.status, json };
+    }
+    const lookup = (q: string, token = orgToken) => call('GET', `/players/lookup?q=${encodeURIComponent(q)}`, token);
+
+    it('finds a signed-up player by DUPR ID, phone, email or name, showing contact details only masked', async () => {
+      const id = db.getAccountPlayer(asha)!.id;
+      for (const [q, matchedBy] of [['ash123', 'dupr'], ['098765 43210', 'phone'], ['ASHA.K@gmail.com', 'email'], ['kri', 'name'], ['Asha', 'name']]) {
+        const r = await lookup(q);
+        expect(r.status).toBe(200);
+        expect(r.json.find((x: any) => x.id === id)).toMatchObject({ name: 'Asha Krishnan', duprId: 'ASH123', account: true, matchedBy });
+      }
+      const hit = (await lookup('ash123')).json[0];
+      expect(hit.contactHint).toBe('•••• 210');
+      expect(JSON.stringify(hit)).not.toContain('98765');
+      expect((await lookup('asha.k@gmail.com')).json[0].contactHint).toBe('a•••@gmail.com');
+    });
+
+    it('needs at least 3 characters and only finds signed-up players', async () => {
+      await db.createPlayer('Ashwin', orgId);
+      expect((await lookup('as')).json).toEqual([]);
+      expect((await lookup('ashw')).json).toEqual([]);
+    });
+
+    it('is only for organisers', async () => {
+      expect((await lookup('asha', signJwt(asha))).status).toBe(403);
+      expect((await lookup('asha', '')).status).toBe(401);
+    });
+
+    it("lets an organiser add a signed-up player to their event, but not someone else's private player", async () => {
+      const event = await db.createEvent('Saturday', 4, 1, orgId);
+      const accountId = db.getAccountPlayer(asha)!.id;
+      const r = await call('POST', `/events/${event.id}/players`, orgToken, { player_id: accountId });
+      expect(r.status).toBe(201);
+      expect(db.getEvent(event.id)!.getRegistration(accountId)).toBeTruthy();
+      expect(r.json.player.phone).toBeUndefined();
+
+      const othersPrivate = await db.createPlayer('Ben', 'someone-else');
+      expect((await call('POST', `/events/${event.id}/players`, orgToken, { player_id: othersPrivate.id })).status).toBe(403);
+    });
+
+    it("keeps an organiser's new player's phone for later matching, without returning it", async () => {
+      const r = await call('POST', '/players', orgToken, { name: 'Cara', phone: '90000 11111' });
+      expect(r.status).toBe(201);
+      expect(r.json.phone).toBeUndefined();
+      expect(db.getPlayer(r.json.id)?.phone).toBe('90000 11111');
+    });
+
+    describe('linking organisers\' players to signed-up players', () => {
+      const myPlayers = async (token = orgToken) => (await call('GET', '/players', token)).json as any[];
+      const link = (playerId: string, userId: string, token = orgToken) =>
+        call('POST', `/players/${playerId}/link`, token, { userId });
+
+      it('suggests signed-up players by DUPR ID, phone, email or exact name, with contact masked', async () => {
+        const byDupr = await db.createPlayer('A. Krishnan', orgId, 'ash123');
+        const byPhone = await db.createPlayer('AK', orgId, undefined, { phone: '9876543210' });
+        const byName = await db.createPlayer('asha  krishnan', orgId);
+        const nobody = await db.createPlayer('Zed', orgId);
+        const list = await myPlayers();
+        const sugg = (id: string) => list.find(p => p.id === id).suggestions;
+        expect(sugg(byDupr.id)).toEqual([expect.objectContaining({ userId: asha, name: 'Asha Krishnan', matchedBy: 'dupr', contactHint: '•••• 210' })]);
+        expect(sugg(byPhone.id)[0]).toMatchObject({ userId: asha, matchedBy: 'phone' });
+        expect(sugg(byName.id)[0]).toMatchObject({ userId: asha, matchedBy: 'name' });
+        expect(sugg(nobody.id)).toEqual([]);
+        expect(JSON.stringify(list)).not.toContain('98765');
+      });
+
+      it('replaces a player that is in no event with the signed-up player', async () => {
+        const p = await db.createPlayer('A. Krishnan', orgId, 'ASH123');
+        const r = await link(p.id, asha);
+        expect(r.status).toBe(200);
+        expect(r.json).toMatchObject({ merged: true, player: { id: db.getAccountPlayer(asha)!.id } });
+        expect(db.getPlayer(p.id)).toBeUndefined();
+        expect((await myPlayers()).some(x => x.id === p.id)).toBe(false);
+      });
+
+      it('keeps a player with event history, marks it linked, and can unlink it again', async () => {
+        const p = await db.createPlayer('A. Krishnan', orgId);
+        const event = await db.createEvent('Last month', 4, 1, orgId);
+        event.addPlayer(p);
+        const r = await link(p.id, asha);
+        expect(r.json).toMatchObject({ merged: false, player: { id: p.id, userId: asha } });
+        expect(db.getEvent(event.id)!.getRegistration(p.id)).toBeTruthy();
+        let row = (await myPlayers()).find(x => x.id === p.id);
+        expect(row).toMatchObject({ linkedTo: { userId: asha, name: 'Asha Krishnan' }, suggestions: [] });
+
+        // A linked player with history can't be deleted by accident.
+        expect((await call('DELETE', `/players/${p.id}`, orgToken)).status).toBe(409);
+
+        expect((await call('POST', `/players/${p.id}/unlink`, orgToken)).status).toBe(200);
+        row = (await myPlayers()).find(x => x.id === p.id);
+        expect(row.linkedTo).toBeNull();
+        expect(db.getPlayer(p.id)!.userId).toBeUndefined();
+      });
+
+      it('refuses when the two are in the same event, naming it', async () => {
+        const p = await db.createPlayer('A. Krishnan', orgId);
+        const event = await db.createEvent('Sunday Social', 4, 1, orgId);
+        event.addPlayer(p);
+        event.addPlayer(db.getAccountPlayer(asha)!);
+        const r = await link(p.id, asha);
+        expect(r.status).toBe(409);
+        expect(r.json.error).toContain('Sunday Social');
+        expect(db.getPlayer(p.id)!.userId).toBeUndefined();
+      });
+
+      it("copies a missing DUPR ID and phone to the person's profile, never overwriting theirs", async () => {
+        const ben = (await db.createUser(`ben-${Date.now()}-${n++}@test.local`, 'Ben', 'local')).id;
+        const p = await db.createPlayer('Ben', orgId, 'BEN111', { phone: '90000 22222' });
+        await link(p.id, ben);
+        expect(PlayerProfileStore.getInstance().get(ben)).toMatchObject({ duprId: 'BEN111', phone: '90000 22222' });
+        expect(db.getAccountPlayer(ben)).toMatchObject({ duprId: 'BEN111' });
+
+        const other = await db.createPlayer('Asha K', orgId, 'OTHER99', { phone: '90000 33333' });
+        await link(other.id, asha);
+        expect(PlayerProfileStore.getInstance().get(asha)).toMatchObject({ duprId: 'ASH123', phone: '+91 98765 43210' });
+      });
+
+      it("links several organisers' players to the same person; only owners (or super users) may link", async () => {
+        const otherOrg = (await db.createUser(`org2-${Date.now()}-${n++}@test.local`, 'Org Two', 'local')).id;
+        const otherToken = signJwt(otherOrg);
+        const mine = await db.createPlayer('Asha', orgId);
+        const theirs = await db.createPlayer('Asha K', otherOrg);
+        for (const p of [mine, theirs]) db.getEvent((await db.createEvent('E', 4, 1, p.ownerId!)).id)!.addPlayer(p);
+
+        expect((await link(mine.id, asha, otherToken)).status).toBe(403);
+        expect((await link(theirs.id, asha, otherToken)).status).toBe(200);
+        expect((await link(mine.id, asha)).status).toBe(200);
+        expect(db.getPlayersOfUser(asha).map(p => p.id).sort())
+          .toEqual([db.getAccountPlayer(asha)!.id, mine.id, theirs.id].sort());
+        // Already linked to Asha: linking elsewhere needs an unlink first.
+        const ben = (await db.createUser(`ben-${Date.now()}-${n++}@test.local`, 'Ben', 'local')).id;
+        expect((await link(mine.id, ben)).status).toBe(409);
+      });
+
+      it('lets a super user see likely duplicates across organisers (not on name alone) and link them', async () => {
+        const otherOrg = (await db.createUser(`org2-${Date.now()}-${n++}@test.local`, 'Org Two', 'local')).id;
+        const byPhone = await db.createPlayer('AK', otherOrg, undefined, { phone: '+919876543210' });
+        await db.createPlayer('Asha Krishnan', otherOrg); // name only: not listed
+
+        expect((await call('GET', '/players/duplicates', signJwt(otherOrg))).status).toBe(403);
+        const r = await call('GET', '/players/duplicates', orgToken);
+        expect(r.status).toBe(200);
+        const group = r.json.find((g: any) => g.account.userId === asha);
+        expect(group.players).toEqual([expect.objectContaining({ id: byPhone.id, matchedBy: 'phone', owner: 'Org Two', events: 0 })]);
+
+        expect((await link(byPhone.id, asha)).json.merged).toBe(true);
+        const after = (await call('GET', '/players/duplicates', orgToken)).json;
+        expect(after.find((g: any) => g.account.userId === asha)).toBeUndefined();
+      });
+
+      it("won't link a signed-up player's own player", async () => {
+        const ben = (await db.createUser(`ben-${Date.now()}-${n++}@test.local`, 'Ben', 'local')).id;
+        // Even a super user (this organiser) can't: account players are people, not organisers' copies.
+        expect((await link(db.getAccountPlayer(asha)!.id, ben)).status).toBe(400);
+      });
+    });
+
+    it("shows a player the events organisers added them to, through their own or a linked player", async () => {
+      const ashaToken = signJwt(asha);
+      const direct = await db.createEvent('Tuesday Doubles', 4, 1, orgId);
+      direct.addPlayer(db.getAccountPlayer(asha)!);
+      const copy = await db.createPlayer('A. Krishnan', orgId);
+      const viaLink = await db.createEvent('Old Ladder', 4, 1, orgId);
+      viaLink.addPlayer(copy);
+      viaLink.endedAt = new Date('2026-01-01T00:00:00Z');
+      await db.createEvent('Not hers', 4, 1, orgId);
+
+      const titles = async () => ((await call('GET', '/me/profile/enrolments', ashaToken)).json.enrolments as any[]);
+      expect((await titles()).map(e => e.title)).toEqual(['Tuesday Doubles']);
+
+      await db.linkPlayerToUser(copy.id, asha);
+      const list = await titles();
+      expect(list.map(e => [e.title, e.ended, e.addedByOrganizer, e.token])).toEqual([
+        ['Tuesday Doubles', false, true, null],
+        ['Old Ladder', true, true, null],
+      ]);
+    });
+
+    it("does not let an organiser edit or delete a signed-up player's own player", async () => {
+      const accountId = db.getAccountPlayer(asha)!.id;
+      expect((await call('PATCH', `/players/${accountId}`, orgToken, { name: 'X' })).status).toBe(403);
+      expect((await call('DELETE', `/players/${accountId}`, orgToken)).status).toBe(403);
     });
   });
 });
