@@ -7368,6 +7368,61 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
         autoGrowTextarea(form.elements.details); // refit to the restored text
     }
 
+    /** Fixed-partner events: who is paired with whom, and who is still looking. */
+    function renderTeams(entries) {
+        const byId = new Map(entries.map(e => [e.id, e]));
+        const rating = (e) => (e.duprRating != null ? `DUPR ${e.duprRating}` : 'No rating');
+        const pairs = entries.filter(e => e.pairedWithId && byId.has(e.pairedWithId) && e.id < e.pairedWithId)
+            .map(e => [e, byId.get(e.pairedWithId)]);
+        const unpaired = entries.filter(e => !e.pairedWithId)
+            .sort((a, b) => (b.duprRating ?? -1) - (a.duprRating ?? -1) || a.name.localeCompare(b.name));
+        // "Ben" or "Ben K" asked for, "Ben Kumar" enrolled.
+        const wants = (req, name) => {
+            const r = String(req || '').trim().toLowerCase();
+            const n = name.trim().toLowerCase();
+            return !!r && (n === r || n.startsWith(`${r} `) || r.startsWith(`${n} `) || n.split(' ')[0] === r);
+        };
+        const avg = (a, b) => (a.duprRating != null && b.duprRating != null ? ` · avg ${((a.duprRating + b.duprRating) / 2).toFixed(2)}` : '');
+        const teamRow = ([a, b]) => `
+            <li class="signup-entry">
+                <div class="signup-entry-who">
+                    <div class="signup-entry-name">${escapeHtml(a.name)} &amp; ${escapeHtml(b.name)}</div>
+                    <div class="signup-entry-source">${escapeHtml(`${rating(a)} · ${rating(b)}${avg(a, b)}`)}</div>
+                    <div class="signup-entry-source">${a.teamLocked ? '✓ In the event · change it in the Players tab'
+                        : a.teamApproved ? '<span class="signup-entry-warn">Approved, but no longer in the event</span>'
+                        : '<span class="signup-entry-warn">Waiting for your approval</span>'}</div>
+                </div>
+                ${a.teamLocked ? '' : `<div class="signup-team-actions">
+                    <button type="button" class="btn btn-success btn-sm" data-team-approve="${a.id}">${a.teamApproved ? 'Add to event' : 'Approve &amp; add to event'}</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-unpair="${a.id}">Unpair</button>
+                </div>`}
+            </li>`;
+        const loneRow = (e) => {
+            const others = unpaired.filter(o => o.id !== e.id);
+            const suggested = e.partnerRequest ? others.find(o => wants(e.partnerRequest, o.name)) : null;
+            return `
+            <li class="signup-entry">
+                <div class="signup-entry-who">
+                    <div class="signup-entry-name">${escapeHtml(e.name)}</div>
+                    <div class="signup-entry-source">${escapeHtml(rating(e))}${e.partnerRequest ? ` · wants <strong>${escapeHtml(e.partnerRequest)}</strong>` : ''}</div>
+                    ${suggested ? `<button type="button" class="btn btn-secondary btn-sm signup-suggest" data-pair-a="${e.id}" data-pair-b="${suggested.id}">Pair with ${escapeHtml(suggested.name)}</button>` : ''}
+                </div>
+                ${others.length ? `<select class="signup-pair-select" data-pair-for="${e.id}" aria-label="Pair ${escapeHtml(e.name)} with">
+                    <option value="">Pair with…</option>
+                    ${others.map(o => `<option value="${o.id}">${escapeHtml(o.name)}${o.duprRating != null ? ` (${o.duprRating})` : ''}</option>`).join('')}
+                </select>` : ''}
+            </li>`;
+        };
+        return `
+            <div class="signup-teams">
+                <div class="signup-entries-title">Teams <span class="text-muted">${pairs.length}${unpaired.length ? ` · ${unpaired.length} looking for a partner` : ''}</span></div>
+                ${pairs.length ? `<ul class="signup-entries">${pairs.map(teamRow).join('')}</ul>`
+                    : '<p class="text-muted signup-empty">No teams yet. Pair players below; approving a team adds it to the event.</p>'}
+                ${unpaired.length ? `<div class="signup-waitlist-head">Looking for a partner</div>
+                    <ul class="signup-entries">${unpaired.map(loneRow).join('')}</ul>` : ''}
+            </div>`;
+    }
+
     function renderOverview() {
         const { sheet, entries } = data;
         const link = buildSignupLink(sheet.token);
@@ -7442,6 +7497,7 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                     <span>${toApprove} enrolment${toApprove === 1 ? '' : 's'} waiting for your approval</span>
                     <button type="button" class="btn btn-secondary btn-sm" id="su-approve-all">Approve all</button>
                 </div>` : ''}
+            ${sheet.pairing && entries.length ? renderTeams(entries) : ''}
             ${confirmed.length ? `<ul class="signup-entries">${confirmed.map((e, i) => row(e, i + 1)).join('')}</ul>`
                 : `<p class="text-muted signup-empty">${entries.length ? 'No one is enrolled yet. Paid and Pay at venue players are enrolled; the rest wait on the waitlist.' : 'No enrolments yet. Share the link to get started.'}</p>`}
             ${waitlist.length ? `<div class="signup-waitlist-head">Waitlist</div>
@@ -7491,6 +7547,30 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
             verify(btn, btn.dataset.approveId, { approved: true })));
         body.querySelectorAll('[data-confirm-pay-id]').forEach(btn => btn.addEventListener('click', () =>
             verify(btn, btn.dataset.confirmPayId, { paymentVerified: true })));
+        const teamCall = async (btn, path, method, payload, { addsToEvent = false } = {}) => {
+            const restore = btn && btn.tagName === 'BUTTON' ? setButtonLoading(btn, '…') : null;
+            try {
+                data = await api(endpoint(path), { method, ...(payload ? { body: JSON.stringify(payload) } : {}), timeoutMs: 20000 });
+                render();
+                if (addsToEvent) {
+                    showToast('Team added to the event');
+                    if (onPlayersAdded) onPlayersAdded();
+                }
+            } catch (err) {
+                if (typeof restore === 'function') restore();
+                showToast(err.message, { warning: true });
+                load();
+            }
+        };
+        body.querySelectorAll('[data-team-approve]').forEach(btn => btn.addEventListener('click', () =>
+            teamCall(btn, `/pairs/${btn.dataset.teamApprove}`, 'PATCH', { approved: true }, { addsToEvent: true })));
+        body.querySelectorAll('[data-unpair]').forEach(btn => btn.addEventListener('click', () =>
+            teamCall(btn, `/pairs/${btn.dataset.unpair}`, 'DELETE')));
+        body.querySelectorAll('[data-pair-a]').forEach(btn => btn.addEventListener('click', () =>
+            teamCall(btn, '/pairs', 'POST', { entryIds: [btn.dataset.pairA, btn.dataset.pairB] })));
+        body.querySelectorAll('[data-pair-for]').forEach(sel => sel.addEventListener('change', () => {
+            if (sel.value) teamCall(sel, '/pairs', 'POST', { entryIds: [sel.dataset.pairFor, sel.value] });
+        }));
         body.querySelector('#su-approve-all')?.addEventListener('click', async (e) => {
             if (!confirm(`Approve all ${toApprove} waiting enrolment${toApprove === 1 ? '' : 's'}? Payments still need to be confirmed one by one.`)) return;
             const restore = setButtonLoading(e.currentTarget, 'Approving…');

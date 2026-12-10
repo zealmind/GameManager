@@ -191,6 +191,15 @@ a.su-btn { text-decoration: none; }
 .su-name { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
 .su-you { font-size: 11px; font-weight: 700; color: var(--primary); margin-left: 4px; }
 .su-unverified { font-size: 10px; font-weight: 700; color: var(--warning); margin-left: 6px; }
+.su-partner { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+.su-team { display: flex; gap: 10px; padding: 10px 0; border-top: 1px solid var(--border); }
+.su-team:first-child { border-top: none; }
+.su-team-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.su-team-row { display: flex; align-items: center; gap: 8px; }
+.su-member { flex: 1; min-width: 0; }
+.su-team-status { font-size: 12px; font-weight: 600; color: var(--warning); }
+.su-team-status.is-approved { color: var(--success); }
+.su-count-sub { font-weight: 500; }
 .su-pending { font-size: 12px; color: var(--warning); margin-top: 2px; }
 .su-phone { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .su-empty { color: var(--text-secondary); font-size: 14px; padding: 6px 0; }

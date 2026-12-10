@@ -144,6 +144,35 @@
         </div>`;
     }
 
+    /** Fixed-partner events: who you'd like to play with, and your DUPR rating to help pairing. */
+    function pairingFields(prefix, partnerRequest, duprRating) {
+        return `<div class="su-field">
+            <label for="${prefix}-partner">Who do you want to pair with? <span class="su-optional">(optional)</span></label>
+            <input id="${prefix}-partner" name="partnerRequest" autocomplete="off" maxlength="60" value="${esc(partnerRequest || '')}"
+                placeholder="Your partner's name">
+            <p class="su-hint">Only the organiser sees this. They make the teams; leave it empty to be paired with someone.</p>
+        </div>
+        <div class="su-field">
+            <label for="${prefix}-rating">DUPR rating <span class="su-optional">(optional)</span></label>
+            <input id="${prefix}-rating" name="duprRating" type="number" inputmode="decimal" min="1" max="8" step="0.001"
+                value="${duprRating != null ? esc(duprRating) : ''}" placeholder="e.g. 3.75">
+            <p class="su-hint">Your doubles rating from the DUPR app. Shown on this page so players can find a partner at their level.</p>
+        </div>`;
+    }
+
+    /** Adds the pairing fields from a form to a request body; returns an error message or ''. */
+    function readPairing(form, fd, body) {
+        if (!form.elements.partnerRequest) return '';
+        body.partnerRequest = String(fd.get('partnerRequest') || '').trim();
+        const raw = String(fd.get('duprRating') || '').trim();
+        if (raw) {
+            const n = Number(raw);
+            if (!Number.isFinite(n) || n < 1 || n > 8) return 'DUPR rating should be a number from 1 to 8, like 3.75.';
+            body.duprRating = n;
+        } else body.duprRating = null;
+        return '';
+    }
+
     const DUPR_ID_RE = /^[A-Z0-9]{4,20}$/;
     function cleanDuprId(raw) {
         return String(raw || '').replace(/\s/g, '').toUpperCase();
@@ -253,6 +282,7 @@
                 · <a href="${esc(appUrl({ profile: true }))}">Edit profile</a></p>
             ${full ? '<div class="su-banner">All spots are taken — you will join the waitlist.</div>' : ''}
             <form id="su-me-form" novalidate>
+                ${sheet.pairing ? pairingFields('su-m', '', null) : ''}
                 <div class="su-field">
                     <span class="su-legend">Payment</span>
                     ${paymentChoices('su-mpay', 'UNPAID')}
@@ -288,6 +318,7 @@
                     <input id="su-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required value="${esc(last?.phone || '')}">
                 </div>
                 ${sheet.duprRequired ? duprField('su-dupr', last?.duprId) : ''}
+                ${sheet.pairing ? pairingFields('su-g', '', null) : ''}
                 <div class="su-field">
                     <span class="su-legend">Payment</span>
                     ${paymentChoices('su-pay', 'UNPAID')}
@@ -298,6 +329,12 @@
                 <button type="submit" class="su-btn">Enrol</button>
             </form>
         </details>`;
+    }
+
+    function partnerLine(e) {
+        const mate = e.pairedWithId ? state.entries.find(o => o.id === e.pairedWithId) : null;
+        if (mate) return `Partner: ${mate.name}${e.teamApproved ? ' · team approved' : ' · waiting for the organiser to approve the team'}`;
+        return e.partnerRequest ? `Looking for a partner · you asked for ${e.partnerRequest}` : 'Looking for a partner · the organiser will pair you';
     }
 
     function renderMine(sheet) {
@@ -319,6 +356,7 @@
                     <div class="su-field"><label for="su-ephone">Phone number</label>
                         <input id="su-ephone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" value="${esc(e.phone)}"></div>
                     ${(sheet.duprRequired || e.duprId) && !isProfileEntry(e) ? duprField('su-edupr', e.duprId) : ''}
+                    ${sheet.pairing ? pairingFields('su-e', e.partnerRequest, e.duprRating) : ''}
                     <div class="su-field"><span class="su-legend">Payment</span>${paymentChoices('su-epay', e.paymentStatus)}</div>
                     <div id="su-eutr-wrap" ${e.paymentStatus === 'UNPAID' ? 'hidden' : ''}>${utrField('su-eutr', e.utr)}</div>
                     <div class="su-error" id="su-edit-error" hidden></div>
@@ -333,6 +371,7 @@
                             <div class="su-name">${esc(e.name)}</div>
                             <div class="su-phone">${esc([e.phone, e.duprId && `DUPR ${e.duprId}`].filter(Boolean).join(' · '))}</div>
                             <div class="su-standing${e.waitlisted ? ' is-waitlisted' : ''}">${esc(standing(e))}</div>
+                            ${sheet.pairing ? `<div class="su-partner">${esc(partnerLine(e))}</div>` : ''}
                             ${!e.approved || !e.paymentVerified ? `<div class="su-pending">${esc([
                                 !e.approved && 'Waiting for the organiser to approve your enrolment',
                                 !e.paymentVerified && 'Payment not yet confirmed by the organiser',
@@ -370,7 +409,47 @@
         </li>`;
     }
 
+    function ratingText(e) {
+        return e.duprRating != null ? `DUPR ${e.duprRating}` : 'No DUPR rating';
+    }
+
+    /** Fixed-partner events: teams together, then everyone still looking for a partner. */
+    function renderTeams(sheet) {
+        const byId = new Map(state.entries.map(e => [e.id, e]));
+        const pairs = state.entries.filter(e => e.pairedWithId && byId.has(e.pairedWithId) && e.id < e.pairedWithId)
+            .map(e => [e, byId.get(e.pairedWithId)]);
+        const lone = state.entries.filter(e => !e.pairedWithId)
+            .sort((a, b) => (b.duprRating ?? -1) - (a.duprRating ?? -1) || a.name.localeCompare(b.name));
+        const enrolled = state.entries.filter(e => !e.waitlisted).length;
+        const count = sheet.capacity ? `${enrolled} / ${sheet.capacity} players` : `${enrolled} players`;
+        const member = (e) => `<div class="su-member">
+                <div class="su-name">${esc(e.name)}${e.mine ? '<span class="su-you">YOU</span>' : ''}${e.waitlisted ? '<span class="su-unverified">WAITLIST</span>' : ''}</div>
+                <div class="su-phone">${esc(ratingText(e))}</div>
+            </div>
+            <span class="su-pill su-pill-${e.paymentStatus}">${PAYMENT_LABELS[e.paymentStatus]}</span>`;
+        return `<section class="su-card">
+            <h2>Teams <span class="su-count">${pairs.length}</span> <span class="su-count su-count-sub">${esc(count)}</span></h2>
+            ${pairs.length ? `<ul class="su-list">${pairs.map(([a, b], i) => `<li class="su-team">
+                    <span class="su-num">${i + 1}</span>
+                    <div class="su-team-body">
+                        <div class="su-team-row">${member(a)}</div>
+                        <div class="su-team-row">${member(b)}</div>
+                        <div class="su-team-status${a.teamApproved ? ' is-approved' : ''}">${a.teamApproved ? '✓ Team approved' : 'Waiting for the organiser to approve'}</div>
+                    </div>
+                </li>`).join('')}</ul>` : '<p class="su-empty">No teams yet. The organiser pairs players up.</p>'}
+        </section>
+        ${lone.length ? `<section class="su-card">
+            <h2>Looking for a partner <span class="su-count">${lone.length}</span></h2>
+            <p class="su-hint">Sorted by DUPR rating (self-reported). Tell the organiser who you'd like to play with.</p>
+            <ul class="su-list">${lone.map((e, i) => `<li class="su-row">
+                <span class="su-num">${i + 1}</span>
+                ${member(e)}
+            </li>`).join('')}</ul>
+        </section>` : ''}`;
+    }
+
     function renderList(sheet) {
+        if (sheet.pairing) return renderTeams(sheet);
         const confirmed = state.entries.filter(e => !e.waitlisted);
         const waitlist = state.entries.filter(e => e.waitlisted);
         const count = sheet.capacity ? `${confirmed.length} / ${sheet.capacity}` : `${confirmed.length}`;
@@ -408,7 +487,8 @@
         const form = document.getElementById('su-form');
         if (!form) return null;
         const fd = new FormData(form);
-        return { name: fd.get('name'), phone: fd.get('phone'), duprId: fd.get('duprId'), pay: fd.get('su-pay'), utr: fd.get('utr'), focus: document.activeElement?.id };
+        return { name: fd.get('name'), phone: fd.get('phone'), duprId: fd.get('duprId'), pay: fd.get('su-pay'), utr: fd.get('utr'),
+            partnerRequest: fd.get('partnerRequest'), duprRating: fd.get('duprRating'), focus: document.activeElement?.id };
     }
     function restoreDraft(draft) {
         const form = document.getElementById('su-form');
@@ -422,6 +502,8 @@
             document.getElementById('su-utr-wrap').hidden = draft.pay !== 'PAID';
         }
         if (draft.utr) form.elements.utr.value = draft.utr;
+        if (draft.partnerRequest && form.elements.partnerRequest) form.elements.partnerRequest.value = draft.partnerRequest;
+        if (draft.duprRating && form.elements.duprRating) form.elements.duprRating.value = draft.duprRating;
         if (draft.focus) document.getElementById(draft.focus)?.focus();
     }
 
@@ -477,6 +559,8 @@
             const body = { paymentStatus: fd.get('su-mpay') || 'UNPAID' };
             const utr = String(fd.get('utr') || '').trim();
             if (body.paymentStatus === 'PAID' && utr) body.utr = utr;
+            const pairErr = readPairing(form, fd, body);
+            if (pairErr) return showFieldError('su-me-error', pairErr);
             const done = setBusy(form.querySelector('button[type=submit]'), 'Enrolling…');
             try {
                 const res = await api('/entries/me', { method: 'POST', body });
@@ -520,6 +604,8 @@
                 if (!body.duprId) return showFieldError('su-form-error', 'This is a DUPR game — please enter your DUPR ID.');
                 if (!DUPR_ID_RE.test(body.duprId)) return showFieldError('su-form-error', 'DUPR ID should be 4 to 20 letters or digits.');
             }
+            const pairErr = readPairing(form, fd, body);
+            if (pairErr) return showFieldError('su-form-error', pairErr);
             const done = setBusy(form.querySelector('button[type=submit]'), 'Enrolling…');
             try {
                 const res = await api('/entries', { method: 'POST', body });
@@ -561,6 +647,8 @@
                 if (!body.duprId && state.sheet.duprRequired) return showFieldError('su-edit-error', 'This is a DUPR game — please enter your DUPR ID.');
                 if (body.duprId && !DUPR_ID_RE.test(body.duprId)) return showFieldError('su-edit-error', 'DUPR ID should be 4 to 20 letters or digits.');
             }
+            const pairErr = readPairing(form, fd, body);
+            if (pairErr) return showFieldError('su-edit-error', pairErr);
             const done = setBusy(form.querySelector('button[type=submit]'), 'Saving…');
             try {
                 const res = await api(`/entries/${encodeURIComponent(id)}`, { method: 'PATCH', body, editKey: keyFor(id) });

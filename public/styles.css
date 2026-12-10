@@ -3141,6 +3141,10 @@ button.koc-spot:not(.is-filled) {
 .signup-tag-warn { color: #92400e; background: #fef3c7; }
 .signup-verify-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .signup-verify-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 13px; font-weight: 600; color: #92400e; background: #fef3c7; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+.signup-teams { margin: 4px 0 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.signup-team-actions { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.signup-pair-select { max-width: 45%; font-size: 12px; padding: 5px 6px; border-radius: 8px; border: 1px solid var(--border); font-family: inherit; flex-shrink: 0; }
+.signup-suggest { margin-top: 4px; }
 .enrolment-pending { display: block; font-size: 11px; font-weight: 600; color: var(--warning); }
 
 /* Sign-up form and the player dashboard */

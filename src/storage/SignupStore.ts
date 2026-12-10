@@ -92,6 +92,10 @@ export class SignupStore {
       // Enrolments from before organiser verification existed count as verified.
       'ALTER TABLE signup_entries ADD COLUMN approved INTEGER NOT NULL DEFAULT 1',
       'ALTER TABLE signup_entries ADD COLUMN payment_verified INTEGER NOT NULL DEFAULT 1',
+      'ALTER TABLE signup_entries ADD COLUMN partner_request TEXT',
+      'ALTER TABLE signup_entries ADD COLUMN dupr_rating REAL',
+      'ALTER TABLE signup_entries ADD COLUMN paired_with_id TEXT',
+      'ALTER TABLE signup_entries ADD COLUMN team_approved INTEGER NOT NULL DEFAULT 0',
     ]) {
       try {
         await client.execute(sql);
@@ -154,6 +158,10 @@ export class SignupStore {
         duprId: r.dupr_id || null,
         approved: r.approved == null || Number(r.approved) !== 0,
         paymentVerified: r.payment_verified == null || Number(r.payment_verified) !== 0,
+        partnerRequest: r.partner_request || null,
+        duprRating: r.dupr_rating == null ? null : Number(r.dupr_rating),
+        pairedWithId: r.paired_with_id || null,
+        teamApproved: Number(r.team_approved) === 1,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       };
@@ -201,8 +209,8 @@ export class SignupStore {
   private async saveEntry(e: SignupEntry): Promise<void> {
     await this.db().execute(
       `INSERT INTO signup_entries (id, event_id, name, phone, payment_status, edit_key_hash, created_at, updated_at, paid_at, source, player_id, utr, user_id, dupr_id,
-         approved, payment_verified)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         approved, payment_verified, partner_request, dupr_rating, paired_with_id, team_approved)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          name = excluded.name,
          phone = excluded.phone,
@@ -214,9 +222,14 @@ export class SignupStore {
          user_id = excluded.user_id,
          dupr_id = excluded.dupr_id,
          approved = excluded.approved,
-         payment_verified = excluded.payment_verified`,
+         payment_verified = excluded.payment_verified,
+         partner_request = excluded.partner_request,
+         dupr_rating = excluded.dupr_rating,
+         paired_with_id = excluded.paired_with_id,
+         team_approved = excluded.team_approved`,
       [e.id, e.eventId, e.name, e.phone, e.paymentStatus, e.editKeyHash, e.createdAt, e.updatedAt, e.paidAt,
-        e.source, e.playerId, e.utr, e.userId, e.duprId, e.approved ? 1 : 0, e.paymentVerified ? 1 : 0],
+        e.source, e.playerId, e.utr, e.userId, e.duprId, e.approved ? 1 : 0, e.paymentVerified ? 1 : 0,
+        e.partnerRequest, e.duprRating, e.pairedWithId, e.teamApproved ? 1 : 0],
     );
   }
 
@@ -365,10 +378,24 @@ export class SignupStore {
       // Self-enrolment and a self-reported payment both wait for the organiser.
       approved: false,
       paymentVerified: false,
+      partnerRequest: input.partnerRequest ?? null,
+      duprRating: input.duprRating ?? null,
+      pairedWithId: null,
+      teamApproved: false,
       createdAt: now,
       updatedAt: now,
     };
+    const writes: Array<Promise<unknown>> = [];
     if (replaced) {
+      // Keep the team the replaced row was in: the partner now points at this entry.
+      const mate = replaced.pairedWithId ? map.get(replaced.pairedWithId) : undefined;
+      if (mate) {
+        entry.pairedWithId = mate.id;
+        entry.teamApproved = replaced.teamApproved;
+        const nextMate = { ...mate, pairedWithId: entry.id, updatedAt: now };
+        map.set(mate.id, nextMate);
+        writes.push(this.saveEntry(nextMate));
+      }
       entry.playerId = replaced.playerId;
       entry.createdAt = replaced.createdAt;
       // The organiser already knows this person (added them, or approved the earlier row).
@@ -390,6 +417,7 @@ export class SignupStore {
     }
     await this.saveEntry(entry);
     map.set(entry.id, entry);
+    await Promise.all(writes);
     return { ok: true, value: { entry, editKey } };
   }
 
@@ -431,9 +459,17 @@ export class SignupStore {
       // A guest's name, phone and DUPR ID are what the organiser approved.
       if (next.name !== existing.name || next.phone !== existing.phone || next.duprId !== existing.duprId) {
         next.approved = false;
+        next.teamApproved = false;
       }
     }
     if (next.paymentStatus === 'UNPAID') next.paymentVerified = false;
+    // Team approval is held on both partners.
+    const mate = next.pairedWithId ? this.getEntry(eventId, next.pairedWithId) : undefined;
+    if (mate && mate.teamApproved !== next.teamApproved) {
+      const nextMate = { ...mate, teamApproved: next.teamApproved, updatedAt: now };
+      this.entryMap(eventId).set(mate.id, nextMate);
+      await this.saveEntry(nextMate);
+    }
     if (this.findDuplicate(eventId, next.name, next.phone, entryId)) {
       return { ok: false, error: `${next.name} is already enrolled with this phone number`, status: 409 };
     }
@@ -504,6 +540,7 @@ export class SignupStore {
   async removeEntry(eventId: string, entryId: string): Promise<boolean> {
     const map = this.entries.get(eventId);
     if (!map?.has(entryId)) return false;
+    await Promise.all(this.releaseMate(map, map.get(entryId)!));
     await this.db().execute('DELETE FROM signup_entries WHERE id = ?', [entryId]);
     map.delete(entryId);
     return true;
@@ -523,6 +560,7 @@ export class SignupStore {
 
     for (const e of entries) {
       if (e.source === 'ORGANIZER' && (!e.playerId || !playerIds.has(e.playerId))) {
+        writes.push(...this.releaseMate(map, e));
         map.delete(e.id);
         writes.push(this.db().execute('DELETE FROM signup_entries WHERE id = ?', [e.id]));
       }
@@ -543,7 +581,18 @@ export class SignupStore {
         continue;
       }
       const key = p.name.trim().toLowerCase();
-      if (entries.some(e => map.has(e.id) && e.name.toLowerCase() === key)) continue;
+      const byName = entries.find(e => map.has(e.id) && e.name.toLowerCase() === key);
+      if (byName) {
+        // The person enrolled through the link before the organiser added them: tie the row to
+        // the event player, so a team made on the event page shows on the sheet too.
+        const current = map.get(byName.id)!;
+        if (!current.playerId) {
+          const linked = { ...current, playerId: p.id, updatedAt: nowIso() };
+          map.set(linked.id, linked);
+          writes.push(this.saveEntry(linked));
+        }
+        continue;
+      }
       const now = new Date(base + added++).toISOString();
       const entry: SignupEntry = {
         id: crypto.randomUUID(),
@@ -561,6 +610,10 @@ export class SignupStore {
         duprId: null, // the event player's own DUPR ID is on the player record
         approved: true, // the organiser added them
         paymentVerified: false,
+        partnerRequest: null,
+        duprRating: null,
+        pairedWithId: null,
+        teamApproved: false,
         createdAt: now,
         updatedAt: now,
       };
@@ -569,6 +622,115 @@ export class SignupStore {
       writes.push(this.saveEntry(entry));
     }
     await Promise.all(writes);
+  }
+
+  // ---- Teams (fixed-partner events) ----
+
+  /** Unpair `entry`'s partner, if any (the entry itself is being removed). */
+  private releaseMate(map: Map<string, SignupEntry>, entry: SignupEntry): Array<Promise<unknown>> {
+    const mate = entry.pairedWithId ? map.get(entry.pairedWithId) : undefined;
+    if (!mate || mate.pairedWithId !== entry.id) return [];
+    const next = { ...mate, pairedWithId: null, teamApproved: false, updatedAt: nowIso() };
+    map.set(mate.id, next);
+    return [this.saveEntry(next)];
+  }
+
+  private async savePair(map: Map<string, SignupEntry>, a: SignupEntry, b: SignupEntry | null, teamApproved: boolean): Promise<void> {
+    const now = nowIso();
+    const nextA = { ...a, pairedWithId: b?.id ?? null, teamApproved, updatedAt: now };
+    map.set(a.id, nextA);
+    const writes = [this.saveEntry(nextA)];
+    if (b) {
+      const nextB = { ...b, pairedWithId: a.id, teamApproved, updatedAt: now };
+      map.set(b.id, nextB);
+      writes.push(this.saveEntry(nextB));
+    }
+    await Promise.all(writes);
+  }
+
+  /** Tie enrolments to the event players they were added as. */
+  async linkPlayers(eventId: string, links: Array<[string, string]>): Promise<void> {
+    const map = this.entryMap(eventId);
+    await Promise.all(links.map(([entryId, playerId]) => {
+      const e = map.get(entryId);
+      if (!e || e.playerId === playerId) return undefined;
+      const next = { ...e, playerId, updatedAt: nowIso() };
+      map.set(entryId, next);
+      return this.saveEntry(next);
+    }));
+  }
+
+  /** Pair two unpaired enrolments as a team, waiting for approval unless `approve`. */
+  async pair(eventId: string, aId: string, bId: string, approve = false): Promise<Result<void>> {
+    const map = this.entryMap(eventId);
+    const a = map.get(aId);
+    const b = map.get(bId);
+    if (!a || !b) return { ok: false, error: 'Enrolment not found', status: 404 };
+    if (a.id === b.id) return { ok: false, error: 'Pick two different players' };
+    for (const e of [a, b]) {
+      if (e.pairedWithId) return { ok: false, error: `${e.name} already has a partner — unpair them first`, status: 409 };
+    }
+    await this.savePair(map, a, b, approve);
+    if (approve) await this.approveMembers(map, [a.id, b.id]);
+    return { ok: true, value: undefined };
+  }
+
+  /** Split a team; both go back to looking for a partner. */
+  async unpair(eventId: string, entryId: string): Promise<Result<void>> {
+    const map = this.entryMap(eventId);
+    const a = map.get(entryId);
+    if (!a) return { ok: false, error: 'Enrolment not found', status: 404 };
+    if (!a.pairedWithId) return { ok: false, error: `${a.name} has no partner`, status: 409 };
+    const b = map.get(a.pairedWithId);
+    await this.savePair(map, a, null, false);
+    if (b) await this.savePair(map, b, null, false);
+    return { ok: true, value: undefined };
+  }
+
+  /** Approve (or withdraw approval of) a team. Approving a team also approves both players. */
+  async setTeamApproved(eventId: string, entryId: string, approved: boolean): Promise<Result<void>> {
+    const map = this.entryMap(eventId);
+    const a = map.get(entryId);
+    if (!a) return { ok: false, error: 'Enrolment not found', status: 404 };
+    const b = a.pairedWithId ? map.get(a.pairedWithId) : undefined;
+    if (!b) return { ok: false, error: `${a.name} has no partner`, status: 409 };
+    await this.savePair(map, a, b, approved);
+    if (approved) await this.approveMembers(map, [a.id, b.id]);
+    return { ok: true, value: undefined };
+  }
+
+  private async approveMembers(map: Map<string, SignupEntry>, ids: string[]): Promise<void> {
+    await Promise.all(ids.map(id => {
+      const e = map.get(id);
+      if (!e || e.approved) return undefined;
+      const next = { ...e, approved: true, updatedAt: nowIso() };
+      map.set(id, next);
+      return this.saveEntry(next);
+    }));
+  }
+
+  /**
+   * Mirror teams made on the event page: entries tied to the two players are paired and
+   * approved (the organiser made the team). Pairs made only on the sheet are left alone.
+   */
+  async syncEventTeams(eventId: string, teams: Array<[string, string]>): Promise<void> {
+    if (!this.sheets.has(eventId)) return;
+    const map = this.entryMap(eventId);
+    for (const [pa, pb] of teams) {
+      const a = Array.from(map.values()).find(e => e.playerId === pa);
+      const b = Array.from(map.values()).find(e => e.playerId === pb);
+      if (!a || !b) continue;
+      if (a.pairedWithId === b.id && b.pairedWithId === a.id && a.teamApproved && b.teamApproved
+        && a.approved && b.approved) continue;
+      for (const e of [a, b]) {
+        const current = map.get(e.id)!;
+        const mate = current.pairedWithId && current.pairedWithId !== (e === a ? b.id : a.id)
+          ? map.get(current.pairedWithId) : undefined;
+        if (mate) await this.savePair(map, mate, null, false);
+      }
+      await this.savePair(map, map.get(a.id)!, map.get(b.id)!, true);
+      await this.approveMembers(map, [a.id, b.id]);
+    }
   }
 
   /** True when `editKey` is the key issued for this entry. */

@@ -19,6 +19,7 @@ import {
   type SignupSheet,
 } from '../models/SignupSheet';
 import { normalizeDuprId } from '../utils/dupr';
+import type { Player } from '../models/Player';
 
 const db = Database.getInstance();
 const store = SignupStore.getInstance();
@@ -62,10 +63,21 @@ function publicSheet(sheet: SignupSheet, event: Event | undefined) {
     qrVersion: sheet.updatedAt,
     capacity: sheet.capacity,
     duprRequired: sheet.duprRequired,
+    // Fixed-partner event: players say who they'd like to pair with and the organiser makes the teams.
+    pairing: isPairingEvent(event),
     open,
     closedReason: closedReason(sheet, event),
     updatedAt: sheet.updatedAt,
   };
+}
+
+function isPairingEvent(event: Event | undefined): boolean {
+  return !!event && event.isFixedPartnerDoubles();
+}
+
+/** Both entries stand for event players who are a team on the event page: change it there. */
+function isEventTeam(event: Event, a: SignupEntry | undefined, b: SignupEntry | undefined): boolean {
+  return !!a?.playerId && !!b?.playerId && event.isRegisteredPair([a.playerId, b.playerId]);
 }
 
 function isAcceptingSignups(sheet: SignupSheet, event: Event | undefined): boolean {
@@ -85,10 +97,14 @@ async function syncPlayers(event: Event | undefined): Promise<void> {
     .filter(p => event.registrations.get(p.id)?.status !== 'RETIRED')
     .map(p => ({ id: p.id, name: p.name }));
   await store.syncEventPlayers(event.id, players);
+  if (isPairingEvent(event)) {
+    await store.syncEventTeams(event.id, event.getTeams().map(t => [t.playerIds[0], t.playerIds[1]] as [string, string]));
+  }
 }
 
-function ownerEntry(e: SignupEntry & { waitlisted: boolean }) {
+function ownerEntry(e: SignupEntry & { waitlisted: boolean }, event: Event) {
   const profile = e.userId ? profiles.get(e.userId) : undefined;
+  const mate = e.pairedWithId ? store.getEntry(event.id, e.pairedWithId) : undefined;
   return {
     id: e.id,
     name: e.name,
@@ -104,6 +120,12 @@ function ownerEntry(e: SignupEntry & { waitlisted: boolean }) {
     approved: e.approved,
     paymentVerified: !needsPaymentCheck(e),
     verified: isVerified(e),
+    partnerRequest: e.partnerRequest,
+    duprRating: e.duprRating,
+    pairedWithId: mate ? e.pairedWithId : null,
+    teamApproved: !!mate && e.teamApproved,
+    // The team is in the event (added on approval, or made on the event page): change it there.
+    teamLocked: !!mate && isEventTeam(event, e, mate),
     waitlisted: e.waitlisted,
     createdAt: e.createdAt,
     updatedAt: e.updatedAt,
@@ -125,10 +147,71 @@ async function ownerView(event: Event) {
       openSetting: sheet.open,
     },
     entries: store.listEntries(event.id).map(e => ({
-      ...ownerEntry(e),
+      ...ownerEntry(e, event),
       inEvent: registeredNames.has(e.name.toLowerCase()),
     })),
   };
+}
+
+/**
+ * The event player an enrolment stands for, creating one if needed (owned by the event's owner):
+ *  - the event player the row is already tied to;
+ *  - a signed-in person's own (account) player, unless an earlier import already added
+ *    them as the organiser's player with the same DUPR ID or name;
+ *  - otherwise the organiser's player with the same DUPR ID (names vary), then name,
+ *    else a new player carrying the guest's phone so they can be matched when they sign up.
+ */
+async function playerForEntry(entry: SignupEntry, event: Event, ownerId: string): Promise<Player> {
+  if (entry.playerId) {
+    const tied = db.getPlayer(entry.playerId);
+    if (tied) return tied;
+  }
+  const ownPlayers = db.getPlayersByOwner(ownerId);
+  const key = entry.name.toLowerCase();
+  const duprId = entry.duprId || '';
+  const ownMatch = (duprId ? ownPlayers.find(p => normalizeDuprId(p.duprId) === duprId) : undefined)
+    ?? ownPlayers.find(p => p.name.trim().toLowerCase() === key);
+  if (entry.userId) {
+    if (ownMatch && event.getRegistration(ownMatch.id)) return ownMatch;
+    return db.ensureAccountPlayer(entry.userId, { name: entry.name });
+  }
+  if (ownMatch) {
+    if (duprId && !ownMatch.duprId) {
+      // Fill in a DUPR ID the organiser did not have yet.
+      try { return (await db.updatePlayer(ownMatch.id, { duprId })) ?? ownMatch; } catch { /* keep the player as is */ }
+    }
+    return ownMatch;
+  }
+  try {
+    return await db.createPlayer(entry.name, ownerId, duprId || undefined, { phone: entry.phone });
+  } catch {
+    // DUPR ID clash: add without it
+    return db.createPlayer(entry.name, ownerId, undefined, { phone: entry.phone });
+  }
+}
+
+/** Put an approved sheet team into the event as a fixed partner team. */
+async function addTeamToEvent(event: Event, entryId: string): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
+  const a = store.getEntry(event.id, entryId);
+  const b = a?.pairedWithId ? store.getEntry(event.id, a.pairedWithId) : undefined;
+  if (!a || !b) return { ok: false, error: 'This player has no partner', status: 409 };
+  if (event.isEnded()) return { ok: false, error: 'The event has ended — teams can no longer be added', status: 400 };
+  const ownerId = (event as any).ownerId as string;
+  const pa = await playerForEntry(a, event, ownerId);
+  const pb = await playerForEntry(b, event, ownerId);
+  if (pa.id === pb.id) return { ok: false, error: `${a.name} and ${b.name} are the same player`, status: 409 };
+  if (!event.isRegisteredPair([pa.id, pb.id])) {
+    for (const [p, other] of [[pa, pb], [pb, pa]] as const) {
+      const mate = event.getTeamMate(p.id);
+      if (mate && mate !== other.id) {
+        return { ok: false, error: `${p.name} is already in another team on the event — change it in the Players tab`, status: 409 };
+      }
+    }
+    event.addTeam(pa, pb);
+    await db.persistEvent(event.id);
+  }
+  await store.linkPlayers(event.id, [[a.id, pa.id], [b.id, pb.id]]);
+  return { ok: true };
 }
 
 function sendError(res: any, result: { error: string; status?: number }) {
@@ -214,6 +297,68 @@ router.post('/:eventId/signup/approve-all', ...guards, ownerAction(async (event,
   res.json({ approved, ...(await ownerView(event)) });
 }));
 
+function requirePairing(event: Event, res: any): boolean {
+  if (isPairingEvent(event)) return true;
+  res.status(400).json({ error: 'Teams are only for fixed partner events' });
+  return false;
+}
+
+// POST /events/:eventId/signup/pairs - pair two enrolments as a team { entryIds: [a, b], approve? }
+router.post('/:eventId/signup/pairs', ...guards, ownerAction(async (event, req, res) => {
+  if (!requirePairing(event, res)) return;
+  const ids = req.body?.entryIds;
+  if (!Array.isArray(ids) || ids.length !== 2 || !ids.every((id: unknown) => typeof id === 'string')) {
+    return res.status(400).json({ error: 'Pick two players to pair' });
+  }
+  const result = await store.pair(event.id, ids[0], ids[1]);
+  if (!result.ok) return sendError(res, result);
+  if (req.body?.approve === true) {
+    const added = await addTeamToEvent(event, ids[0]);
+    if (!added.ok) return sendError(res, { ...added, error: `Paired, but not approved: ${added.error}` });
+    await store.setTeamApproved(event.id, ids[0], true);
+  }
+  res.json(await ownerView(event));
+}));
+
+/** The entry and its partner, refusing teams that belong to the event page. */
+function teamOf(event: Event, entryId: string, res: any): SignupEntry | null {
+  const entry = store.getEntry(event.id, entryId);
+  if (!entry) {
+    res.status(404).json({ error: 'Enrolment not found' });
+    return null;
+  }
+  const mate = entry.pairedWithId ? store.getEntry(event.id, entry.pairedWithId) : undefined;
+  if (isEventTeam(event, entry, mate)) {
+    res.status(409).json({ error: 'This team was made on the event page — change it in the Players tab' });
+    return null;
+  }
+  return entry;
+}
+
+// PATCH /events/:eventId/signup/pairs/:entryId - approve the team this entry is in { approved }
+router.patch('/:eventId/signup/pairs/:entryId', ...guards, ownerAction(async (event, req, res) => {
+  if (!requirePairing(event, res)) return;
+  if (typeof req.body?.approved !== 'boolean') return res.status(400).json({ error: 'approved must be true or false' });
+  if (!teamOf(event, req.params.entryId, res)) return;
+  if (req.body.approved) {
+    // Approved teams go straight into the event.
+    const added = await addTeamToEvent(event, req.params.entryId);
+    if (!added.ok) return sendError(res, added);
+  }
+  const result = await store.setTeamApproved(event.id, req.params.entryId, req.body.approved);
+  if (!result.ok) return sendError(res, result);
+  res.json(await ownerView(event));
+}));
+
+// DELETE /events/:eventId/signup/pairs/:entryId - split the team this entry is in
+router.delete('/:eventId/signup/pairs/:entryId', ...guards, ownerAction(async (event, req, res) => {
+  if (!requirePairing(event, res)) return;
+  if (!teamOf(event, req.params.entryId, res)) return;
+  const result = await store.unpair(event.id, req.params.entryId);
+  if (!result.ok) return sendError(res, result);
+  res.json(await ownerView(event));
+}));
+
 // DELETE /events/:eventId/signup/entries/:entryId - organiser removes an enrolment
 router.delete('/:eventId/signup/entries/:entryId', ...guards, ownerAction(async (event, req, res) => {
   if (store.getEntry(event.id, req.params.entryId)?.source === 'ORGANIZER') {
@@ -242,7 +387,6 @@ router.post('/:eventId/signup/import', ...guards, ownerAction(async (event, req,
   }
   const includeWaitlist = req.body?.includeWaitlist === true;
   const candidates = store.listEntries(event.id).filter(e => includeWaitlist || !e.waitlisted);
-  const ownPlayers = db.getPlayersByOwner(userId);
   const registeredNames = new Set(
     Array.from(event.players.values()).map(p => p.name.trim().toLowerCase()));
   const added: string[] = [];
@@ -253,35 +397,7 @@ router.post('/:eventId/signup/import', ...guards, ownerAction(async (event, req,
       if (!registeredNames.has(entry.name.toLowerCase())) unverified.push(entry.name);
       continue;
     }
-    const key = entry.name.toLowerCase();
-    const duprId = entry.duprId || '';
-    // DUPR ID first (names vary: "Raj" vs "Raja K"), then name.
-    const ownMatch = (duprId ? ownPlayers.find(p => normalizeDuprId(p.duprId) === duprId) : undefined)
-      ?? ownPlayers.find(p => p.name.trim().toLowerCase() === key);
-    if (entry.userId) {
-      // Enrolled while signed in: add the person's own (account) player, not an organiser copy —
-      // unless an earlier import already added them as the organiser's player.
-      if (ownMatch && event.getRegistration(ownMatch.id)) continue;
-      const account = await db.ensureAccountPlayer(entry.userId, { name: entry.name });
-      if (event.getRegistration(account.id)) continue;
-      event.addPlayer(account);
-      added.push(account.name);
-      continue;
-    }
-    let player = ownMatch;
-    if (player && duprId && !player.duprId) {
-      // Fill in a DUPR ID the organiser did not have yet.
-      try { player = (await db.updatePlayer(player.id, { duprId })) ?? player; } catch { /* keep the player as is */ }
-    }
-    if (!player) {
-      try {
-        player = await db.createPlayer(entry.name, userId, duprId || undefined, { phone: entry.phone });
-      } catch {
-        // DUPR ID clash: add without it
-        player = await db.createPlayer(entry.name, userId, undefined, { phone: entry.phone });
-      }
-      ownPlayers.push(player);
-    }
+    const player = await playerForEntry(entry, event, userId);
     if (event.getRegistration(player.id)) continue;
     event.addPlayer(player);
     added.push(player.name);
@@ -327,8 +443,10 @@ async function publicView(sheet: SignupSheet, editKeys: Map<string, string>, use
   const event = db.getEvent(sheet.eventId);
   await syncPlayers(event);
   const profile = user ? profiles.get(user.id) : undefined;
+  const pairing = isPairingEvent(event);
   const entries = store.listEntries(sheet.eventId).map(e => {
     const mine = ownsEntry(e, editKeys.get(e.id), user);
+    const mate = pairing && e.pairedWithId ? store.getEntry(sheet.eventId, e.pairedWithId) : undefined;
     return {
       id: e.id,
       name: e.name,
@@ -339,6 +457,12 @@ async function publicView(sheet: SignupSheet, editKeys: Map<string, string>, use
       duprId: mine ? e.duprId : null,
       approved: e.approved,
       paymentVerified: !needsPaymentCheck(e),
+      // Shown to everyone on fixed-partner sheets, so players can find a partner at their level.
+      duprRating: pairing ? e.duprRating : null,
+      // Who they asked for stays between the player and the organiser.
+      partnerRequest: mine ? e.partnerRequest : null,
+      pairedWithId: mate ? mate.id : null,
+      teamApproved: !!mate && e.teamApproved,
       waitlisted: e.waitlisted,
       addedByOrganizer: e.source === 'ORGANIZER',
       createdAt: e.createdAt,
@@ -410,9 +534,12 @@ publicSignupRoutes.post('/:token/entries', publicAction(async (sheet, req, res, 
   if (sheet.duprRequired && !parsed.value.duprId) {
     return res.status(400).json({ error: DUPR_REQUIRED_ERROR });
   }
+  const pairing = isPairingEvent(db.getEvent(sheet.eventId));
   const result = await store.addEntry(sheet.eventId, {
     ...parsed.value,
     duprId: parsed.value.duprId ?? null,
+    partnerRequest: pairing ? parsed.value.partnerRequest ?? null : null,
+    duprRating: pairing ? parsed.value.duprRating ?? null : null,
   } as Required<EntryInput>);
   if (!result.ok) return sendError(res, result);
   const { entry, editKey } = result.value;
@@ -452,7 +579,10 @@ publicSignupRoutes.post('/:token/entries/me', publicAction(async (sheet, req, re
   if (sheet.duprRequired && !profile.duprId) {
     return res.status(400).json({ error: 'This is a DUPR game — add your DUPR ID to your player profile to enrol' });
   }
-  const parsed = validateEntryInput({ paymentStatus: req.body?.paymentStatus, utr: req.body?.utr }, { partial: true });
+  const parsed = validateEntryInput({
+    paymentStatus: req.body?.paymentStatus, utr: req.body?.utr,
+    partnerRequest: req.body?.partnerRequest, duprRating: req.body?.duprRating,
+  }, { partial: true });
   if (!parsed.ok) return sendError(res, parsed);
   const editKeys = parseEditKeys(req.headers['x-edit-keys']);
   const result = await store.addEntry(sheet.eventId, {
@@ -461,6 +591,8 @@ publicSignupRoutes.post('/:token/entries/me', publicAction(async (sheet, req, re
     paymentStatus: parsed.value.paymentStatus ?? 'UNPAID',
     utr: parsed.value.utr ?? null,
     duprId: profile.duprId || null,
+    partnerRequest: isPairingEvent(db.getEvent(sheet.eventId)) ? parsed.value.partnerRequest ?? null : null,
+    duprRating: isPairingEvent(db.getEvent(sheet.eventId)) ? parsed.value.duprRating ?? null : null,
   }, { userId: user.id, takeOverId: findOwnEarlierRow(sheet, profile, editKeys)?.id });
   if (!result.ok) return sendError(res, result);
   const view = await publicView(sheet, editKeys, user);
@@ -480,6 +612,10 @@ publicSignupRoutes.patch('/:token/entries/:entryId', publicAction(async (sheet, 
   });
   if (!parsed.ok) return sendError(res, parsed);
   // A signed-in player's DUPR ID comes from their profile, not from this form.
+  if (!isPairingEvent(db.getEvent(sheet.eventId))) {
+    delete parsed.value.partnerRequest;
+    delete parsed.value.duprRating;
+  }
   if (entry.userId) delete parsed.value.duprId;
   else if (sheet.duprRequired && parsed.value.duprId !== undefined && !parsed.value.duprId) {
     return res.status(400).json({ error: DUPR_REQUIRED_ERROR });

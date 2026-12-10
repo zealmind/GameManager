@@ -603,6 +603,126 @@ describe('Signup sheet API', () => {
     expect(pub.json.entries.map(row)).toEqual(['Asha:E', 'eli:W']);
   });
 
+  describe('fixed partner teams', () => {
+    let token: string;
+    const enrol = async (name: string, phone: string, extra: Record<string, unknown> = {}) => {
+      const r = await call('POST', `/public/signups/${token}/entries`, { name, phone, ...extra });
+      expect(r.status).toBe(201);
+      return { id: r.json.entryId as string, key: r.json.editKey as string };
+    };
+    const ownerEntries = async () => (await call('GET', `/events/${eventId}/signup`, undefined, owner())).json.entries;
+
+    beforeEach(async () => {
+      eventId = (await db.createEvent('Doubles Cup', 6, 2, ownerId, 'FIXED_PARTNER_DOUBLES')).id;
+      token = await createSheet();
+    });
+
+    it('collects a partner request and DUPR rating, sharing only the rating', async () => {
+      const asha = await enrol('Asha', '9000000001', { partnerRequest: '  Ben  K ', duprRating: '3.756' });
+      const pub = await call('GET', `/public/signups/${token}`);
+      expect(pub.json.sheet.pairing).toBe(true);
+      const anon = pub.json.entries.find((e: any) => e.id === asha.id);
+      expect(anon).toMatchObject({ duprRating: 3.756, partnerRequest: null, pairedWithId: null });
+      const mine = (await call('GET', `/public/signups/${token}`, undefined, { 'X-Edit-Keys': `${asha.id}:${asha.key}` }))
+        .json.entries.find((e: any) => e.id === asha.id);
+      expect(mine.partnerRequest).toBe('Ben K');
+      expect((await ownerEntries())[0]).toMatchObject({ partnerRequest: 'Ben K', duprRating: 3.756 });
+
+      expect((await call('POST', `/public/signups/${token}/entries`, { name: 'X', phone: '9000000009', duprRating: 12 })).status).toBe(400);
+    });
+
+    it('lets the organiser pair, unpair and re-pair, and adds approved teams to the event', async () => {
+      const a = await enrol('Asha', '9000000001', { duprRating: 4 });
+      const b = await enrol('Ben', '9000000002', { duprRating: 3.5 });
+      const c = await enrol('Cara', '9000000003');
+      const byId = (j: any, id: string) => j.entries.find((e: any) => e.id === id);
+
+      let r = await call('POST', `/events/${eventId}/signup/pairs`, { entryIds: [a.id, b.id] }, owner());
+      expect(r.status).toBe(200);
+      expect(byId(r.json, a.id)).toMatchObject({ pairedWithId: b.id, teamApproved: false, approved: false });
+      expect(byId(r.json, b.id)).toMatchObject({ pairedWithId: a.id });
+      expect(db.getEvent(eventId)!.players.size).toBe(0); // pairing alone adds nobody
+
+      // Already paired: unpair first.
+      expect((await call('POST', `/events/${eventId}/signup/pairs`, { entryIds: [a.id, c.id] }, owner())).status).toBe(409);
+      expect((await call('POST', `/events/${eventId}/signup/pairs`, { entryIds: [c.id, c.id] }, owner())).status).toBe(400);
+
+      // Re-pair Asha with Cara.
+      r = await call('DELETE', `/events/${eventId}/signup/pairs/${a.id}`, undefined, owner());
+      expect(byId(r.json, b.id)).toMatchObject({ pairedWithId: null, teamApproved: false });
+      r = await call('POST', `/events/${eventId}/signup/pairs`, { entryIds: [a.id, c.id] }, owner());
+      expect(byId(r.json, c.id)).toMatchObject({ pairedWithId: a.id });
+
+      // Approving adds the team to the event, approves both players, and locks it to the event.
+      r = await call('PATCH', `/events/${eventId}/signup/pairs/${c.id}`, { approved: true }, owner());
+      expect(r.status).toBe(200);
+      expect(byId(r.json, a.id)).toMatchObject({ teamApproved: true, approved: true, teamLocked: true });
+      const event = db.getEvent(eventId)!;
+      const teams = event.getTeams();
+      expect(teams).toHaveLength(1);
+      expect(teams[0].playerIds.map(id => db.getPlayer(id)!.name).sort()).toEqual(['Asha', 'Cara']);
+      // Guests become the organiser's players, keeping their phone for matching later.
+      expect(db.getPlayersByOwner(ownerId).find(p => p.name === 'Asha')?.phone).toBe('9000000001');
+      expect((await call('DELETE', `/events/${eventId}/signup/pairs/${a.id}`, undefined, owner())).status).toBe(409);
+      const pub = await call('GET', `/public/signups/${token}`);
+      expect(byId(pub.json, a.id)).toMatchObject({ pairedWithId: c.id, teamApproved: true, duprRating: 4 });
+
+      // Ben pairs with a signed-in-less newcomer and is approved in one step.
+      const d = await enrol('Dev', '9000000004');
+      r = await call('POST', `/events/${eventId}/signup/pairs`, { entryIds: [b.id, d.id], approve: true }, owner());
+      expect(byId(r.json, d.id)).toMatchObject({ pairedWithId: b.id, teamApproved: true, teamLocked: true });
+      expect(event.getTeams()).toHaveLength(2);
+
+      // Taken out of the event on the Players tab: the sheet offers to add it back.
+      const benId = db.getPlayersByOwner(ownerId).find(p => p.name === 'Ben')!.id;
+      const [p1, p2] = event.getTeams().find(t => t.playerIds.includes(benId))!.playerIds;
+      event.removePlayer(p1);
+      event.removePlayer(p2);
+      const after = await ownerEntries();
+      expect(after.find((e: any) => e.id === b.id)).toMatchObject({ pairedWithId: d.id, teamApproved: true, teamLocked: false });
+      r = await call('PATCH', `/events/${eventId}/signup/pairs/${b.id}`, { approved: true }, owner());
+      expect(byId(r.json, b.id)).toMatchObject({ teamLocked: true });
+      expect(event.getTeams()).toHaveLength(2);
+    });
+
+    it('will not add a team whose player is already in another team on the event', async () => {
+      const fay = await enrol('Fay', '9000000006');
+      const gus = await enrol('Gus', '9000000007');
+      await call('POST', `/events/${eventId}/signup/pairs`, { entryIds: [fay.id, gus.id] }, owner());
+      // Meanwhile the organiser teams Gus with Hal on the Players tab.
+      const gusPlayer = await db.createPlayer('Gus', ownerId);
+      db.getEvent(eventId)!.addTeam(gusPlayer, await db.createPlayer('Hal', ownerId));
+      const r = await call('PATCH', `/events/${eventId}/signup/pairs/${fay.id}`, { approved: true }, owner());
+      expect(r.status).toBe(409);
+      expect(r.json.error).toMatch(/Gus is already in another team/);
+      // The event team wins on the sheet: Gus is now shown with Hal, and Fay is looking again.
+      const entries = await ownerEntries();
+      expect(entries.find((e: any) => e.id === fay.id)).toMatchObject({ pairedWithId: null, teamApproved: false });
+      expect(db.getEvent(eventId)!.getTeams()).toHaveLength(1);
+    });
+
+    it('shows teams made on the event page, which can only be changed there', async () => {
+      const dev = await db.createPlayer('Dev', ownerId);
+      const eli = await db.createPlayer('Eli', ownerId);
+      const eli2 = await enrol('Eli', '9000000005'); // enrolled before being added on the event page
+      db.getEvent(eventId)!.addTeam(dev, eli);
+      const entries = await ownerEntries();
+      const devRow = entries.find((e: any) => e.name === 'Dev');
+      expect(devRow).toMatchObject({ pairedWithId: eli2.id, teamApproved: true, teamLocked: true });
+      expect(entries.find((e: any) => e.id === eli2.id)).toMatchObject({ approved: true, teamLocked: true });
+      expect((await call('DELETE', `/events/${eventId}/signup/pairs/${devRow.id}`, undefined, owner())).status).toBe(409);
+    });
+
+    it('keeps teams off other formats', async () => {
+      eventId = (await db.createEvent('Social', 6, 2, ownerId)).id;
+      const t = await createSheet();
+      const r = await call('POST', `/public/signups/${t}/entries`, { name: 'A', phone: '9000000001', duprRating: 3, partnerRequest: 'B' });
+      expect(r.json.sheet.pairing).toBe(false);
+      expect((await ownerEntries())[0]).toMatchObject({ duprRating: null, partnerRequest: null });
+      expect((await call('POST', `/events/${eventId}/signup/pairs`, { entryIds: ['x', 'y'] }, owner())).status).toBe(400);
+    });
+  });
+
   it('removes the sheet when the event is deleted', async () => {
     const token = await createSheet();
     await db.deleteEvent(eventId);

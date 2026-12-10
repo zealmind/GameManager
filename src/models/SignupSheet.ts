@@ -25,6 +25,7 @@ export const SIGNUP_LIMITS = {
   fee: 60,
   paymentInfo: 300,
   name: 60,
+  partnerRequest: 60,
   maxEntries: 500,
   maxCapacity: 1000,
   /** Max length of the stored QR data URL (~500 KB image). */
@@ -99,6 +100,14 @@ export interface SignupEntry {
    * Payment statuses the organiser sets are confirmed already. Only meaningful while PAID.
    */
   paymentVerified: boolean;
+  /** Fixed-partner events: who the player would like to pair with, in their own words. */
+  partnerRequest: string | null;
+  /** Self-reported DUPR doubles rating, e.g. 3.75. Not checked with DUPR. */
+  duprRating: number | null;
+  /** Fixed-partner events: the entry the organiser paired this one with (set on both). */
+  pairedWithId: string | null;
+  /** The organiser approved the pair as a team (set on both). */
+  teamApproved: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -130,7 +139,21 @@ export type SheetInput = Partial<Pick<SignupSheet,
   'title' | 'date' | 'time' | 'endTime' | 'venue' | 'city' | 'details' | 'fee' | 'paymentInfo' | 'paymentQr' | 'capacity'
   | 'open' | 'duprRequired'>>;
 
-export type EntryInput = Partial<Pick<SignupEntry, 'name' | 'phone' | 'paymentStatus' | 'utr' | 'duprId'>>;
+export type EntryInput = Partial<Pick<SignupEntry,
+  'name' | 'phone' | 'paymentStatus' | 'utr' | 'duprId' | 'partnerRequest' | 'duprRating'>>;
+
+/** DUPR ratings run from 2.000 to 8.000; a little slack either side for new players. */
+export const DUPR_RATING_RANGE = { min: 1, max: 8 };
+
+/** '' or null clears it. Rounded to 3 decimals, like DUPR shows it. */
+export function parseDuprRating(raw: unknown): Result<number | null> {
+  if (raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim())) return { ok: true, value: null };
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : NaN;
+  if (!Number.isFinite(n) || n < DUPR_RATING_RANGE.min || n > DUPR_RATING_RANGE.max) {
+    return { ok: false, error: `DUPR rating should be a number from ${DUPR_RATING_RANGE.min} to ${DUPR_RATING_RANGE.max}, like 3.75` };
+  }
+  return { ok: true, value: Math.round(n * 1000) / 1000 };
+}
 
 /** DUPR IDs are 4–20 letters or digits; stored uppercased. */
 export const DUPR_ID_PATTERN = /^[A-Z0-9]{4,20}$/;
@@ -311,6 +334,16 @@ export function validateEntryInput(
     const r = parseDuprId(input.duprId);
     if (!r.ok) return r;
     out.duprId = r.value;
+  }
+  if (input.partnerRequest !== undefined) {
+    const r = cleanText(input.partnerRequest, SIGNUP_LIMITS.partnerRequest, 'Partner');
+    if (!r.ok) return r;
+    out.partnerRequest = r.value || null;
+  }
+  if (input.duprRating !== undefined) {
+    const r = parseDuprRating(input.duprRating);
+    if (!r.ok) return r;
+    out.duprRating = r.value;
   }
   return { ok: true, value: out };
 }
