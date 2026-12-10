@@ -5,7 +5,7 @@ import { getBearerToken, resolveAuthUser, type AuthUser, type ShareAccess } from
 import { PlayerProfileStore } from '../storage/PlayerProfileStore';
 import type { PlayerProfile } from '../models/PlayerProfile';
 import { withEventAccess, loadEvent } from '../middleware/eventAccess';
-import type { Event } from '../models/Event';
+import { normalizeCity, type Event } from '../models/Event';
 import {
   SIGNUP_PAYMENT_STATUSES,
   maskPhone,
@@ -163,6 +163,16 @@ router.put('/:eventId/signup', ...guards, ownerAction(async (event, req, res) =>
     format: FORMAT_LABELS[event.format] || '',
     city: event.city || '',
   });
+  // The sheet is where the organiser fills in where it is played; keep the
+  // event's city (used by the leaderboard) in step with it.
+  if (parsed.value.city !== undefined) {
+    const city = normalizeCity(parsed.value.city);
+    const next = city === 'invalid' ? event.city : city;
+    if (next !== event.city) {
+      event.city = next;
+      await db.persistEvent(event.id);
+    }
+  }
   res.json(await ownerView(event));
 }));
 

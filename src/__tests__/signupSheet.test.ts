@@ -148,6 +148,17 @@ describe('Signup sheet API', () => {
     expect(qr.res.headers.get('content-type')).toBe('image/png');
   });
 
+  it('copies the sheet city onto the event (events are created without one)', async () => {
+    expect(db.getEvent(eventId)!.city).toBeUndefined();
+    await call('PUT', `/events/${eventId}/signup`, { city: '  Pune ' }, owner());
+    expect(db.getEvent(eventId)!.city).toBe('Pune');
+    // Updating other fields leaves the city alone; clearing it on the sheet clears it on the event.
+    await call('PUT', `/events/${eventId}/signup`, { venue: 'Smash Arena' }, owner());
+    expect(db.getEvent(eventId)!.city).toBe('Pune');
+    await call('PUT', `/events/${eventId}/signup`, { city: '' }, owner());
+    expect(db.getEvent(eventId)!.city).toBeUndefined();
+  });
+
   it('lets people enrol, see others with masked phones, and edit only their own entry', async () => {
     const token = await createSheet();
 

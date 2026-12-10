@@ -2424,7 +2424,6 @@ function openCreateEventModal() {
                     <label>Event Name</label>
                     <input type="text" name="name" required placeholder="e.g. Friday Night Pickleball">
                 </div>
-                ${cityFieldHtml('')}
                 <div class="form-group">
                     <label>Event Format</label>
                     <select name="format" id="event-format-select">
@@ -2481,7 +2480,6 @@ function openCreateEventModal() {
         const format = fd.get('format') || 'ROTATING_DOUBLES';
         const isKoc = format === 'KING_OF_COURTS';
         const crownStartRound = parseInt(fd.get('crownStartRound'), 10);
-        const city = readCityField(fd);
 
         if (!name) {
             showToast('Event Name is required');
@@ -2511,8 +2509,8 @@ function openCreateEventModal() {
             await api(`${API_BASE}/events`, {
                 method: 'POST',
                 body: JSON.stringify(isKoc
-                    ? { name, city, numCourts, format, kocSettings: { crownStartRound } }
-                    : { name, city, totalGamesToPlay, numCourts, format })
+                    ? { name, numCourts, format, kocSettings: { crownStartRound } }
+                    : { name, totalGamesToPlay, numCourts, format })
             });
             overlay.remove();
             loadEventsList();
