@@ -10,6 +10,7 @@ import {
   type SignupEntry,
   type SignupPaymentStatus,
   type SignupSheet,
+  type VerificationInput,
 } from '../models/SignupSheet';
 
 type Client = ReturnType<typeof createClient>;
@@ -88,6 +89,9 @@ export class SignupStore {
       'ALTER TABLE signup_sheets ADD COLUMN city TEXT',
       'ALTER TABLE signup_sheets ADD COLUMN dupr_required INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE signup_entries ADD COLUMN dupr_id TEXT',
+      // Enrolments from before organiser verification existed count as verified.
+      'ALTER TABLE signup_entries ADD COLUMN approved INTEGER NOT NULL DEFAULT 1',
+      'ALTER TABLE signup_entries ADD COLUMN payment_verified INTEGER NOT NULL DEFAULT 1',
     ]) {
       try {
         await client.execute(sql);
@@ -148,6 +152,8 @@ export class SignupStore {
         paidAt: isConfirmedPayment(r.payment_status) ? (r.paid_at || r.created_at) : null,
         utr: r.utr || null,
         duprId: r.dupr_id || null,
+        approved: r.approved == null || Number(r.approved) !== 0,
+        paymentVerified: r.payment_verified == null || Number(r.payment_verified) !== 0,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       };
@@ -194,8 +200,9 @@ export class SignupStore {
 
   private async saveEntry(e: SignupEntry): Promise<void> {
     await this.db().execute(
-      `INSERT INTO signup_entries (id, event_id, name, phone, payment_status, edit_key_hash, created_at, updated_at, paid_at, source, player_id, utr, user_id, dupr_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO signup_entries (id, event_id, name, phone, payment_status, edit_key_hash, created_at, updated_at, paid_at, source, player_id, utr, user_id, dupr_id,
+         approved, payment_verified)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          name = excluded.name,
          phone = excluded.phone,
@@ -205,9 +212,11 @@ export class SignupStore {
          player_id = excluded.player_id,
          utr = excluded.utr,
          user_id = excluded.user_id,
-         dupr_id = excluded.dupr_id`,
+         dupr_id = excluded.dupr_id,
+         approved = excluded.approved,
+         payment_verified = excluded.payment_verified`,
       [e.id, e.eventId, e.name, e.phone, e.paymentStatus, e.editKeyHash, e.createdAt, e.updatedAt, e.paidAt,
-        e.source, e.playerId, e.utr, e.userId, e.duprId],
+        e.source, e.playerId, e.utr, e.userId, e.duprId, e.approved ? 1 : 0, e.paymentVerified ? 1 : 0],
     );
   }
 
@@ -353,19 +362,28 @@ export class SignupStore {
       paidAt: isConfirmedPayment(input.paymentStatus) ? now : null,
       utr: isConfirmedPayment(input.paymentStatus) ? (input.utr ?? null) : null,
       duprId: input.duprId ?? null,
+      // Self-enrolment and a self-reported payment both wait for the organiser.
+      approved: false,
+      paymentVerified: false,
       createdAt: now,
       updatedAt: now,
     };
     if (replaced) {
       entry.playerId = replaced.playerId;
       entry.createdAt = replaced.createdAt;
+      // The organiser already knows this person (added them, or approved the earlier row).
+      entry.approved = replaced.source === 'ORGANIZER' || replaced.approved;
       if (isConfirmedPayment(replaced.paymentStatus) && !isConfirmedPayment(entry.paymentStatus)) {
         entry.paymentStatus = replaced.paymentStatus;
         entry.paidAt = replaced.paidAt;
         entry.utr = replaced.utr;
+        entry.paymentVerified = replaced.paymentVerified;
       } else if (isConfirmedPayment(replaced.paymentStatus)) {
         entry.paidAt = replaced.paidAt;
         entry.utr = entry.utr ?? replaced.utr;
+        // Still the payment the organiser saw, unless it is now claimed as a different one.
+        entry.paymentVerified = replaced.paymentVerified
+          && entry.paymentStatus === replaced.paymentStatus && entry.utr === replaced.utr;
       }
       map.delete(replaced.id);
       await this.db().execute('DELETE FROM signup_entries WHERE id = ?', [replaced.id]);
@@ -375,9 +393,22 @@ export class SignupStore {
     return { ok: true, value: { entry, editKey } };
   }
 
-  async updateEntry(eventId: string, entryId: string, input: EntryInput): Promise<Result<SignupEntry>> {
+  /**
+   * Change an enrolment. `by` says who: the organiser's own payment changes count as confirmed,
+   * while the person changing who they are, or what they paid, needs the organiser to look again.
+   */
+  async updateEntry(
+    eventId: string,
+    entryId: string,
+    input: EntryInput & VerificationInput,
+    by: 'ORGANIZER' | 'ENTRANT',
+  ): Promise<Result<SignupEntry>> {
     const existing = this.getEntry(eventId, entryId);
     if (!existing) return { ok: false, error: 'Enrolment not found', status: 404 };
+    if (by === 'ENTRANT') {
+      delete input.approved;
+      delete input.paymentVerified;
+    }
     const now = nowIso();
     const next: SignupEntry = { ...existing, ...input, updatedAt: now };
     // Switching between Paid and Pay at venue keeps the spot; only becoming confirmed sets the time.
@@ -385,6 +416,24 @@ export class SignupStore {
       next.paidAt = null;
       next.utr = null; // a transaction ID only means something on a paid entry
     } else if (!isConfirmedPayment(existing.paymentStatus)) next.paidAt = now;
+
+    const paymentChanged = next.paymentStatus !== existing.paymentStatus || next.utr !== existing.utr;
+    if (by === 'ORGANIZER') {
+      if (input.paymentVerified === true && next.paymentStatus === 'UNPAID') {
+        return { ok: false, error: 'This enrolment is not marked as paid' };
+      }
+      // The organiser setting a payment status is the confirmation.
+      if (input.paymentVerified === undefined && next.paymentStatus !== existing.paymentStatus) {
+        next.paymentVerified = isConfirmedPayment(next.paymentStatus);
+      }
+    } else {
+      if (paymentChanged) next.paymentVerified = next.paymentStatus === 'PAY_AT_VENUE' && existing.paymentVerified;
+      // A guest's name, phone and DUPR ID are what the organiser approved.
+      if (next.name !== existing.name || next.phone !== existing.phone || next.duprId !== existing.duprId) {
+        next.approved = false;
+      }
+    }
+    if (next.paymentStatus === 'UNPAID') next.paymentVerified = false;
     if (this.findDuplicate(eventId, next.name, next.phone, entryId)) {
       return { ok: false, error: `${next.name} is already enrolled with this phone number`, status: 409 };
     }
@@ -437,6 +486,19 @@ export class SignupStore {
       }
     }
     await Promise.all(writes);
+  }
+
+  /** Approve every enrolment still waiting for approval. Returns how many changed. */
+  async approveAll(eventId: string): Promise<number> {
+    const map = this.entryMap(eventId);
+    const pending = Array.from(map.values()).filter(e => !e.approved);
+    const now = nowIso();
+    await Promise.all(pending.map(e => {
+      const next = { ...e, approved: true, updatedAt: now };
+      map.set(e.id, next);
+      return this.saveEntry(next);
+    }));
+    return pending.length;
   }
 
   async removeEntry(eventId: string, entryId: string): Promise<boolean> {
@@ -497,6 +559,8 @@ export class SignupStore {
         paidAt: null,
         utr: null,
         duprId: null, // the event player's own DUPR ID is on the player record
+        approved: true, // the organiser added them
+        paymentVerified: false,
         createdAt: now,
         updatedAt: now,
       };

@@ -124,6 +124,15 @@ describe('Signup sheet API', () => {
     return r.json.sheet.token as string;
   }
 
+  /** The organiser approves every enrolment and confirms every self-reported payment. */
+  async function verifyAll() {
+    await call('POST', `/events/${eventId}/signup/approve-all`, undefined, owner());
+    const { json } = await call('GET', `/events/${eventId}/signup`, undefined, owner());
+    for (const e of json.entries.filter((x: any) => !x.paymentVerified)) {
+      await call('PATCH', `/events/${eventId}/signup/entries/${e.id}`, { paymentVerified: true }, owner());
+    }
+  }
+
   it('requires the owner to manage the sheet', async () => {
     expect((await call('PUT', `/events/${eventId}/signup`, {}, anonymous)).status).toBe(401);
     const r = await call('GET', `/events/${eventId}/signup`, undefined, owner());
@@ -359,6 +368,7 @@ describe('Signup sheet API', () => {
       const token = await createSheet();
       await call('PUT', '/me/profile', { name: 'Raja', duprId: 'abc123' }, playerAuth);
       await call('POST', `/public/signups/${token}/entries/me`, { paymentStatus: 'PAID' }, playerAuth);
+      await verifyAll();
 
       const r = await call('POST', `/events/${eventId}/signup/import`, {}, owner());
       expect(r.status).toBe(200);
@@ -379,6 +389,7 @@ describe('Signup sheet API', () => {
       const token = await createSheet();
       await call('PUT', '/me/profile', { name: 'Raja', duprId: 'ABC123' }, playerAuth);
       await call('POST', `/public/signups/${token}/entries/me`, { paymentStatus: 'PAID' }, playerAuth);
+      await verifyAll();
       const r = await call('POST', `/events/${eventId}/signup/import`, {}, owner());
       expect(r.json.added).toEqual([]);
       expect(db.getEvent(eventId)!.players.size).toBe(1);
@@ -502,6 +513,7 @@ describe('Signup sheet API', () => {
     for (const [name, phone, paymentStatus] of [['Asha', '9000000001', 'PAID'], ['Ben', '9000000002', 'PAID'], ['Cara', '9000000003', 'UNPAID']]) {
       await call('POST', `/public/signups/${token}/entries`, { name, phone, paymentStatus });
     }
+    await verifyAll();
     const r = await call('POST', `/events/${eventId}/signup/import`, {}, owner());
     expect(r.status).toBe(200);
     expect(r.json.added).toEqual(['Asha', 'Ben']);
@@ -512,6 +524,53 @@ describe('Signup sheet API', () => {
 
     const again = await call('POST', `/events/${eventId}/signup/import`, { includeWaitlist: true }, owner());
     expect(again.json.added).toEqual(['Cara']);
+  });
+
+  it('keeps enrolments flagged until the organiser approves them and confirms payment', async () => {
+    const token = await createSheet({ capacity: 2 });
+    const a = await call('POST', `/public/signups/${token}/entries`, { name: 'Asha', phone: '9000000001', paymentStatus: 'PAID', utr: '412345678901' });
+    const b = await call('POST', `/public/signups/${token}/entries`, { name: 'Ben', phone: '9000000002', paymentStatus: 'UNPAID' });
+    const aId = a.json.entryId as string;
+    const bId = b.json.entryId as string;
+    const aKey = { 'X-Edit-Key': a.json.editKey };
+
+    // Unverified, but Asha still holds her paid spot.
+    const pub = await call('GET', `/public/signups/${token}`);
+    expect(pub.json.entries.find((e: any) => e.id === aId)).toMatchObject({ approved: false, paymentVerified: false, waitlisted: false });
+    expect(pub.json.entries.find((e: any) => e.id === bId)).toMatchObject({ approved: false, paymentVerified: true });
+
+    // Nothing is added to the event until verified.
+    let imp = await call('POST', `/events/${eventId}/signup/import`, { includeWaitlist: true }, owner());
+    expect(imp.json).toMatchObject({ added: [], unverified: ['Asha', 'Ben'] });
+
+    // Approved but payment not yet confirmed: still skipped.
+    let o = await call('PATCH', `/events/${eventId}/signup/entries/${aId}`, { approved: true }, owner());
+    expect(o.json.entries.find((e: any) => e.id === aId)).toMatchObject({ approved: true, paymentVerified: false, verified: false });
+    o = await call('PATCH', `/events/${eventId}/signup/entries/${aId}`, { paymentVerified: true }, owner());
+    expect(o.json.entries.find((e: any) => e.id === aId)).toMatchObject({ verified: true });
+
+    // Nothing to confirm on an unpaid entry; bad values are rejected.
+    expect((await call('PATCH', `/events/${eventId}/signup/entries/${bId}`, { paymentVerified: true }, owner())).status).toBe(400);
+    expect((await call('PATCH', `/events/${eventId}/signup/entries/${bId}`, { approved: 'yes' }, owner())).status).toBe(400);
+    // Visitors cannot approve themselves.
+    await call('PATCH', `/public/signups/${token}/entries/${bId}`, { approved: true }, { 'X-Edit-Key': b.json.editKey });
+    expect((await call('GET', `/events/${eventId}/signup`, undefined, owner())).json.entries
+      .find((e: any) => e.id === bId).approved).toBe(false);
+
+    // A new transaction ID needs confirming again; a new name needs approving again.
+    o = (await call('PATCH', `/public/signups/${token}/entries/${aId}`, { utr: '999999999999' }, aKey));
+    expect(o.json.entries.find((e: any) => e.id === aId)).toMatchObject({ approved: true, paymentVerified: false });
+    await call('PATCH', `/events/${eventId}/signup/entries/${aId}`, { paymentVerified: true }, owner());
+    o = (await call('PATCH', `/public/signups/${token}/entries/${aId}`, { name: 'Asha K' }, aKey));
+    expect(o.json.entries.find((e: any) => e.id === aId)).toMatchObject({ approved: false, paymentVerified: true });
+
+    // The organiser setting Paid is itself the confirmation; approve-all approves the rest.
+    await call('PATCH', `/events/${eventId}/signup/entries/${bId}`, { paymentStatus: 'PAID' }, owner());
+    const all = await call('POST', `/events/${eventId}/signup/approve-all`, undefined, owner());
+    expect(all.json.approved).toBe(2);
+    expect(all.json.entries.every((e: any) => e.verified)).toBe(true);
+    imp = await call('POST', `/events/${eventId}/signup/import`, {}, owner());
+    expect(imp.json).toMatchObject({ added: ['Asha K', 'Ben'], unverified: [] });
   });
 
   it('shows players added on the event page, waitlisted until marked paid', async () => {

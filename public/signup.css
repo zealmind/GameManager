@@ -190,6 +190,8 @@ a.su-btn { text-decoration: none; }
 .su-who { flex: 1; min-width: 0; }
 .su-name { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
 .su-you { font-size: 11px; font-weight: 700; color: var(--primary); margin-left: 4px; }
+.su-unverified { font-size: 10px; font-weight: 700; color: var(--warning); margin-left: 6px; }
+.su-pending { font-size: 12px; color: var(--warning); margin-top: 2px; }
 .su-phone { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .su-empty { color: var(--text-secondary); font-size: 14px; padding: 6px 0; }
 .su-pay-note { margin-top: 6px; }

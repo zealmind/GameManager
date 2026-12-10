@@ -11,6 +11,9 @@ A public link where people enrol for an event — no login needed.
 - **Pay at venue** is organiser-only and counts as enrolled, like Paid. Switching between Paid and Pay at venue keeps the spot. Visitors can't choose it, but can keep it when editing their own entry.
 - **Add N enrolled to event players** (owner only; not for fixed-partner events or a started King of the Courts event): matches the owner's players by name, creates the missing ones, skips anyone already in the event. Waitlisted people are added only through a separate button.
 - **Players added on the event page appear on the sheet** as Not paid (so on the Waitlist) until the organiser marks them Paid. They are synced whenever the sheet is viewed: matched to an existing entry by name, renamed with the player, and removed when the player leaves the event (they can't be removed from the sheet directly). If one of them later enrols through the link, the signup replaces their row and keeps a Paid mark. They show "Added by organiser" in place of a phone number.
+- **Organiser verification.** Every enrolment through the link starts **Needs approval**, and a self-reported Paid starts **Payment unconfirmed**. Unverified entries keep their place (a paid one still holds a spot) but are flagged on the sheet, on the public page (UNVERIFIED) and on the player's home. The organiser taps **Approve** / **Confirm payment** per row, or **Approve all** (payments are always confirmed one by one, against the UPI ref). A payment status the organiser sets is confirmed already; organiser-added rows are approved already, and a signup that takes over one keeps that approval.
+- Re-verification: a guest changing their name, phone or DUPR ID needs approving again; changing the payment status or UPI ref needs the payment confirming again.
+- **Add N enrolled to event players** skips unverified entries and reports them (`unverified` in the response). Enrolments saved before verification existed count as verified.
 - Deleting the event deletes its signup sheet.
 
 ## Public page — `signup.html?s=<token>`
@@ -28,7 +31,7 @@ A public link where people enrol for an event — no login needed.
 - `src/models/SignupSheet.ts` — types, validation, phone normalise/mask, waitlist ordering.
 - `src/storage/SignupStore.ts` — in-memory + write-through; tables `signup_sheets`, `signup_entries`; initialised from `Database.init`.
 - `src/routes/signupRoutes.ts`
-  - Organiser, under `/events/:eventId/signup`: `GET`, `PUT` (create/update), `DELETE`, `POST refresh-link`, `PATCH|DELETE entries/:entryId`, `POST import`.
+  - Organiser, under `/events/:eventId/signup`: `GET`, `PUT` (create/update), `DELETE`, `POST refresh-link`, `PATCH|DELETE entries/:entryId` (PATCH also takes `approved` / `paymentVerified`), `POST approve-all`, `POST import`.
   - Public, under `/public/signups/:token`: `GET` (header `X-Edit-Keys: id:key,…` reveals own entries), `GET qr`, `POST entries`, `PATCH|DELETE entries/:entryId` (header `X-Edit-Key`).
 - JSON body limit raised to 1 MB for the QR image (resized client-side to ≤800 px).
 - Frontend: `public/signup.html|js|css` (standalone page), organiser modal `openSignupSheetModal` in `public/app.js`.

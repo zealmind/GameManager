@@ -3,6 +3,7 @@ import { authenticate, type AuthUser } from '../middleware/auth';
 import { validateProfileInput, type PlayerProfile } from '../models/PlayerProfile';
 import { PlayerProfileStore } from '../storage/PlayerProfileStore';
 import { SignupStore } from '../storage/SignupStore';
+import { needsPaymentCheck } from '../models/SignupSheet';
 import { Database } from '../storage/Database';
 
 const profiles = PlayerProfileStore.getInstance();
@@ -64,6 +65,7 @@ router.get('/enrolments', authenticate, (req, res) => {
   const enrolments: Array<{
     token: string | null; title: string; date: string | null; time: string | null; venue: string | null; city: string | null;
     paymentStatus: string | null; waitlisted: boolean; ended: boolean; addedByOrganizer: boolean;
+    approved: boolean; paymentVerified: boolean;
   }> = store.listUserEntries(user.id).map(({ sheet, entry }) => {
     const event = db.getEvent(sheet.eventId);
     return {
@@ -77,6 +79,8 @@ router.get('/enrolments', authenticate, (req, res) => {
       waitlisted: entry.waitlisted,
       ended: !event || event.isEnded() || (!!sheet.date && sheet.date < today),
       addedByOrganizer: false,
+      approved: entry.approved,
+      paymentVerified: !needsPaymentCheck(entry),
     };
   });
   // Events an organiser put this person in (as their own player, or a player linked to them)
@@ -98,6 +102,8 @@ router.get('/enrolments', authenticate, (req, res) => {
         waitlisted: false,
         ended: event.isEnded() || (!!sheet?.date && sheet.date < today),
         addedByOrganizer: true,
+        approved: true,
+        paymentVerified: true,
       });
     }
   }

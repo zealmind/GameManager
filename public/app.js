@@ -2174,6 +2174,7 @@ async function loadEnrolments() {
                     <div class="enrolment-status">
                         <span class="enrolment-standing enrolment-${standing.toLowerCase()}">${standing}</span>
                         <span class="text-muted">${ENROLMENT_LABELS[e.paymentStatus] || ''}</span>
+                        ${!e.ended && (!e.approved || !e.paymentVerified) ? `<span class="enrolment-pending">${!e.approved ? 'Awaiting organiser approval' : 'Payment awaiting confirmation'}</span>` : ''}
                     </div>
                 </${tag}>`;
         }).join('');
@@ -7373,7 +7374,10 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
         const confirmed = entries.filter(e => !e.waitlisted);
         const counts = { PAID: 0, PAY_AT_VENUE: 0, UNPAID: 0 };
         entries.forEach(e => { counts[e.paymentStatus] = (counts[e.paymentStatus] || 0) + 1; });
-        const toImport = confirmed.filter(e => !e.inEvent).length;
+        const toImport = confirmed.filter(e => !e.inEvent && e.verified).length;
+        // Self-enrolments the organiser hasn't approved, or whose payment they haven't confirmed.
+        const toApprove = entries.filter(e => !e.approved).length;
+        const toVerify = entries.filter(e => !e.verified && !e.inEvent).length;
         const clock = (hm) => new Date(`2000-01-01T${hm}`).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
         const when = [sheet.date && new Date(`${sheet.date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }),
             sheet.time && (sheet.endTime ? `${clock(sheet.time)}–${clock(sheet.endTime)}` : clock(sheet.time)),
@@ -7384,7 +7388,7 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
             <li class="signup-entry${e.waitlisted ? ' is-waitlisted' : ''}">
                 <span class="signup-entry-num">${n}</span>
                 <div class="signup-entry-who">
-                    <div class="signup-entry-name">${escapeHtml(e.name)}${e.inEvent && !e.addedByOrganizer ? ' <span class="signup-tag">In event</span>' : ''}</div>
+                    <div class="signup-entry-name">${escapeHtml(e.name)}${e.inEvent && !e.addedByOrganizer ? ' <span class="signup-tag">In event</span>' : ''}${!e.approved ? ' <span class="signup-tag signup-tag-warn">Needs approval</span>' : ''}${!e.paymentVerified ? ' <span class="signup-tag signup-tag-warn">Payment unconfirmed</span>' : ''}</div>
                     ${e.addedByOrganizer
                         ? '<span class="signup-entry-source">Added on event page</span>'
                         : e.phone
@@ -7395,6 +7399,10 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                         e.duprId ? `DUPR ${escapeHtml(e.duprId)}` : (sheet.duprRequired ? '<span class="signup-entry-warn">No DUPR ID</span>' : ''),
                     ].filter(Boolean).join(' · ')}</div>` : ''}
                     ${e.utr ? `<div class="signup-entry-utr" title="UPI transaction ID given by the player">UPI ref ${escapeHtml(e.utr)}</div>` : ''}
+                    ${!e.verified ? `<div class="signup-verify-actions">
+                        ${!e.approved ? `<button type="button" class="btn btn-secondary btn-sm" data-approve-id="${e.id}">Approve</button>` : ''}
+                        ${!e.paymentVerified ? `<button type="button" class="btn btn-secondary btn-sm" data-confirm-pay-id="${e.id}" title="You found this payment in your UPI app">Confirm payment</button>` : ''}
+                    </div>` : ''}
                 </div>
                 <select class="signup-pay-select signup-pay-${e.paymentStatus}" data-entry-id="${e.id}" aria-label="Payment status for ${escapeHtml(e.name)}">
                     ${Object.entries(SIGNUP_PAYMENT_LABELS).map(([v, l]) => `<option value="${v}" ${v === e.paymentStatus ? 'selected' : ''}>${l}</option>`).join('')}
@@ -7430,15 +7438,20 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                     ${counts.PAY_AT_VENUE ? `<span class="signup-pay-PAY_AT_VENUE">${counts.PAY_AT_VENUE} pay at venue</span>` : ''}
                     <span class="signup-pay-UNPAID">${counts.UNPAID} not paid</span>
                 </div>` : ''}
+            ${toApprove ? `<div class="signup-verify-banner">
+                    <span>${toApprove} enrolment${toApprove === 1 ? '' : 's'} waiting for your approval</span>
+                    <button type="button" class="btn btn-secondary btn-sm" id="su-approve-all">Approve all</button>
+                </div>` : ''}
             ${confirmed.length ? `<ul class="signup-entries">${confirmed.map((e, i) => row(e, i + 1)).join('')}</ul>`
                 : `<p class="text-muted signup-empty">${entries.length ? 'No one is enrolled yet. Paid and Pay at venue players are enrolled; the rest wait on the waitlist.' : 'No enrolments yet. Share the link to get started.'}</p>`}
             ${waitlist.length ? `<div class="signup-waitlist-head">Waitlist</div>
                 <ul class="signup-entries">${waitlist.map((e, i) => row(e, i + 1)).join('')}</ul>` : ''}
-            ${canImport && entries.some(e => !e.inEvent) ? `
+            ${canImport && entries.some(e => !e.inEvent && e.verified) ? `
                 <button type="button" class="btn btn-success" id="su-import" ${toImport ? '' : 'data-waitlist-only="1"'}>
                     ${toImport ? `Add ${toImport} enrolled to event players` : 'Add waitlist to event players'}
                 </button>
                 <p class="share-refresh-hint">Matches your existing players by name; new names are created as players.</p>` : ''}
+            ${canImport && toVerify ? `<p class="share-refresh-hint">${toVerify} enrolment${toVerify === 1 ? ' is' : 's are'} not verified yet and won't be added to the event until you approve ${toVerify === 1 ? 'it' : 'them'} and confirm any payment.</p>` : ''}
         `;
 
         body.querySelector('#su-edit').addEventListener('click', () => { editing = true; pendingQr = undefined; render(); });
@@ -7464,6 +7477,33 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                 render();
             } catch (err) { showToast(err.message, { warning: true }); load(); }
         }));
+        const verify = async (btn, entryId, change) => {
+            const restore = setButtonLoading(btn, '…');
+            try {
+                data = await api(endpoint(`/entries/${entryId}`), { method: 'PATCH', body: JSON.stringify(change) });
+                render();
+            } catch (err) {
+                if (typeof restore === 'function') restore();
+                showToast(err.message, { warning: true });
+            }
+        };
+        body.querySelectorAll('[data-approve-id]').forEach(btn => btn.addEventListener('click', () =>
+            verify(btn, btn.dataset.approveId, { approved: true })));
+        body.querySelectorAll('[data-confirm-pay-id]').forEach(btn => btn.addEventListener('click', () =>
+            verify(btn, btn.dataset.confirmPayId, { paymentVerified: true })));
+        body.querySelector('#su-approve-all')?.addEventListener('click', async (e) => {
+            if (!confirm(`Approve all ${toApprove} waiting enrolment${toApprove === 1 ? '' : 's'}? Payments still need to be confirmed one by one.`)) return;
+            const restore = setButtonLoading(e.currentTarget, 'Approving…');
+            try {
+                const res = await api(endpoint('/approve-all'), { method: 'POST' });
+                data = { sheet: res.sheet, entries: res.entries };
+                render();
+                showToast(`Approved ${res.approved} enrolment${res.approved === 1 ? '' : 's'}`);
+            } catch (err) {
+                if (typeof restore === 'function') restore();
+                showToast(err.message, { warning: true });
+            }
+        });
         body.querySelectorAll('[data-remove-id]').forEach(btn => btn.addEventListener('click', async () => {
             const entry = data.entries.find(e => e.id === btn.dataset.removeId);
             if (!confirm(`Remove ${entry ? entry.name : 'this enrolment'} from the signup sheet?`)) return;
@@ -7479,7 +7519,8 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
                 const res = await api(endpoint('/import'), { method: 'POST', body: JSON.stringify({ includeWaitlist }), timeoutMs: 20000 });
                 data = { sheet: res.sheet, entries: res.entries };
                 render();
-                showToast(res.added.length ? `Added ${res.added.length} player${res.added.length === 1 ? '' : 's'} to the event` : 'Everyone is already in the event');
+                const skipped = res.unverified?.length ? ` · ${res.unverified.length} not verified yet, skipped` : '';
+                showToast((res.added.length ? `Added ${res.added.length} player${res.added.length === 1 ? '' : 's'} to the event` : 'No verified enrolments to add') + skipped);
                 if (res.added.length && onPlayersAdded) onPlayersAdded();
             } catch (err) {
                 if (typeof restore === 'function') restore();

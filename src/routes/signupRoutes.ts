@@ -8,9 +8,12 @@ import { withEventAccess, loadEvent } from '../middleware/eventAccess';
 import { normalizeCity, type Event } from '../models/Event';
 import {
   SIGNUP_PAYMENT_STATUSES,
+  isVerified,
   maskPhone,
+  needsPaymentCheck,
   validateEntryInput,
   validateSheetInput,
+  validateVerificationInput,
   type EntryInput,
   type SignupEntry,
   type SignupSheet,
@@ -98,6 +101,9 @@ function ownerEntry(e: SignupEntry & { waitlisted: boolean }) {
     addedByOrganizer: e.source === 'ORGANIZER',
     paymentStatus: e.paymentStatus,
     utr: e.utr,
+    approved: e.approved,
+    paymentVerified: !needsPaymentCheck(e),
+    verified: isVerified(e),
     waitlisted: e.waitlisted,
     createdAt: e.createdAt,
     updatedAt: e.updatedAt,
@@ -188,13 +194,24 @@ router.post('/:eventId/signup/refresh-link', ...guards, ownerAction(async (event
   res.json(await ownerView(event));
 }));
 
-// PATCH /events/:eventId/signup/entries/:entryId - organiser edits an enrolment
+// PATCH /events/:eventId/signup/entries/:entryId - organiser edits an enrolment,
+// approves it ({ approved }) or confirms its payment ({ paymentVerified })
 router.patch('/:eventId/signup/entries/:entryId', ...guards, ownerAction(async (event, req, res) => {
   const parsed = validateEntryInput(req.body, { partial: true, statuses: SIGNUP_PAYMENT_STATUSES });
   if (!parsed.ok) return sendError(res, parsed);
-  const result = await store.updateEntry(event.id, req.params.entryId, parsed.value);
+  const verification = validateVerificationInput(req.body);
+  if (!verification.ok) return sendError(res, verification);
+  const result = await store.updateEntry(event.id, req.params.entryId,
+    { ...parsed.value, ...verification.value }, 'ORGANIZER');
   if (!result.ok) return sendError(res, result);
   res.json(await ownerView(event));
+}));
+
+// POST /events/:eventId/signup/approve-all - approve every enrolment waiting for approval
+// (payments are still confirmed one by one, against each transaction ID)
+router.post('/:eventId/signup/approve-all', ...guards, ownerAction(async (event, _req, res) => {
+  const approved = await store.approveAll(event.id);
+  res.json({ approved, ...(await ownerView(event)) });
 }));
 
 // DELETE /events/:eventId/signup/entries/:entryId - organiser removes an enrolment
@@ -226,8 +243,16 @@ router.post('/:eventId/signup/import', ...guards, ownerAction(async (event, req,
   const includeWaitlist = req.body?.includeWaitlist === true;
   const candidates = store.listEntries(event.id).filter(e => includeWaitlist || !e.waitlisted);
   const ownPlayers = db.getPlayersByOwner(userId);
+  const registeredNames = new Set(
+    Array.from(event.players.values()).map(p => p.name.trim().toLowerCase()));
   const added: string[] = [];
+  // Not yet approved, or paid but not confirmed: left for the organiser to verify first.
+  const unverified: string[] = [];
   for (const entry of candidates) {
+    if (!isVerified(entry)) {
+      if (!registeredNames.has(entry.name.toLowerCase())) unverified.push(entry.name);
+      continue;
+    }
     const key = entry.name.toLowerCase();
     const duprId = entry.duprId || '';
     // DUPR ID first (names vary: "Raj" vs "Raja K"), then name.
@@ -262,7 +287,7 @@ router.post('/:eventId/signup/import', ...guards, ownerAction(async (event, req,
     added.push(player.name);
   }
   if (added.length > 0) await db.persistEvent(event.id);
-  res.json({ added, ...(await ownerView(event)) });
+  res.json({ added, unverified, ...(await ownerView(event)) });
 }));
 
 export default router;
@@ -312,6 +337,8 @@ async function publicView(sheet: SignupSheet, editKeys: Map<string, string>, use
       // Transaction IDs are between the payer and the organiser.
       utr: mine ? e.utr : null,
       duprId: mine ? e.duprId : null,
+      approved: e.approved,
+      paymentVerified: !needsPaymentCheck(e),
       waitlisted: e.waitlisted,
       addedByOrganizer: e.source === 'ORGANIZER',
       createdAt: e.createdAt,
@@ -461,7 +488,7 @@ publicSignupRoutes.patch('/:token/entries/:entryId', publicAction(async (sheet, 
   if (parsed.value.paymentStatus === 'PAY_AT_VENUE' && entry.paymentStatus !== 'PAY_AT_VENUE') {
     return res.status(400).json({ error: 'Only the organiser can set Pay at venue' });
   }
-  const result = await store.updateEntry(sheet.eventId, entry.id, parsed.value);
+  const result = await store.updateEntry(sheet.eventId, entry.id, parsed.value, 'ENTRANT');
   if (!result.ok) return sendError(res, result);
   res.json(await publicView(sheet, parseEditKeys(req.headers['x-edit-keys']), user));
 }));

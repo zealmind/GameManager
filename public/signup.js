@@ -333,6 +333,10 @@
                             <div class="su-name">${esc(e.name)}</div>
                             <div class="su-phone">${esc([e.phone, e.duprId && `DUPR ${e.duprId}`].filter(Boolean).join(' · '))}</div>
                             <div class="su-standing${e.waitlisted ? ' is-waitlisted' : ''}">${esc(standing(e))}</div>
+                            ${!e.approved || !e.paymentVerified ? `<div class="su-pending">${esc([
+                                !e.approved && 'Waiting for the organiser to approve your enrolment',
+                                !e.paymentVerified && 'Payment not yet confirmed by the organiser',
+                            ].filter(Boolean).join(' · '))}</div>` : ''}
                         </div>
                         <span class="su-pill su-pill-${e.paymentStatus}">${PAYMENT_LABELS[e.paymentStatus]}</span>
                     </div>
@@ -359,7 +363,7 @@
         return `<li class="su-row">
             <span class="su-num">${n}</span>
             <div class="su-who">
-                <div class="su-name">${esc(e.name)}${e.mine ? '<span class="su-you">YOU</span>' : ''}</div>
+                <div class="su-name">${esc(e.name)}${e.mine ? '<span class="su-you">YOU</span>' : ''}${!e.approved || !e.paymentVerified ? '<span class="su-unverified" title="Not yet verified by the organiser">UNVERIFIED</span>' : ''}</div>
                 <div class="su-phone">${e.addedByOrganizer ? 'Added by organiser' : esc(e.phone)}</div>
             </div>
             <span class="su-pill su-pill-${e.paymentStatus}">${PAYMENT_LABELS[e.paymentStatus]}</span>

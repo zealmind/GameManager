@@ -89,8 +89,41 @@ export interface SignupEntry {
    * (and kept in step with it). null when not given.
    */
   duprId: string | null;
+  /**
+   * The organiser has checked who this is. Self-enrolments start unapproved and keep their place
+   * in the list, flagged, until approved; organiser-added rows are approved from the start.
+   */
+  approved: boolean;
+  /**
+   * The organiser has confirmed a self-reported Paid (e.g. against the UPI transaction ID).
+   * Payment statuses the organiser sets are confirmed already. Only meaningful while PAID.
+   */
+  paymentVerified: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Self-reported Paid that the organiser has not confirmed yet. */
+export function needsPaymentCheck(e: Pick<SignupEntry, 'paymentStatus' | 'paymentVerified'>): boolean {
+  return e.paymentStatus === 'PAID' && !e.paymentVerified;
+}
+
+/** Approved, with any self-reported payment confirmed: ready to be added as an event player. */
+export function isVerified(e: Pick<SignupEntry, 'approved' | 'paymentStatus' | 'paymentVerified'>): boolean {
+  return e.approved && !needsPaymentCheck(e);
+}
+
+/** Organiser-only verification fields for an enrolment. */
+export type VerificationInput = { approved?: boolean; paymentVerified?: boolean };
+
+export function validateVerificationInput(input: any): Result<VerificationInput> {
+  const out: VerificationInput = {};
+  for (const key of ['approved', 'paymentVerified'] as const) {
+    if (input?.[key] === undefined) continue;
+    if (typeof input[key] !== 'boolean') return { ok: false, error: `${key} must be true or false` };
+    out[key] = input[key];
+  }
+  return { ok: true, value: out };
 }
 
 export type SheetInput = Partial<Pick<SignupSheet,
