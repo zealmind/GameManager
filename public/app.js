@@ -7419,10 +7419,11 @@ function openSignupSheetModal(event, { onPlayersAdded } = {}) {
         return `
             <div class="signup-teams">
                 <div class="signup-entries-title">Teams <span class="text-muted">${pairs.length}${unpaired.length ? ` · ${unpaired.length} looking for a partner` : ''}</span></div>
-                ${pairs.length ? `<ul class="signup-entries">${pairs.map(teamRow).join('')}</ul>`
-                    : '<p class="text-muted signup-empty">No teams yet. Pair players below; approving a team adds it to the event.</p>'}
                 ${unpaired.length ? `<div class="signup-waitlist-head">Looking for a partner</div>
                     <ul class="signup-entries">${unpaired.map(loneRow).join('')}</ul>` : ''}
+                ${unpaired.length && pairs.length ? '<div class="signup-waitlist-head signup-teams-head">Teams</div>' : ''}
+                ${pairs.length ? `<ul class="signup-entries">${pairs.map(teamRow).join('')}</ul>`
+                    : '<p class="text-muted signup-empty">No teams yet. Pair players above; approving a team adds it to the event.</p>'}
             </div>`;
     }
 

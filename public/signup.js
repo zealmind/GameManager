@@ -460,7 +460,17 @@
                 <div class="su-phone">${esc(ratingText(e))}</div>
             </div>
             <span class="su-pill su-pill-${e.paymentStatus}">${PAYMENT_LABELS[e.paymentStatus]}</span>`;
-        return `<section class="su-card">
+        // Players still looking come first: that is where the next step is.
+        return `${lone.length ? `<section class="su-card" id="su-looking">
+            <h2>Looking for a partner <span class="su-count">${lone.length}</span></h2>
+            ${lookingHint(sheet, lone)}
+            <ul class="su-list">${lone.map((e, i) => `<li class="su-row">
+                <span class="su-num">${i + 1}</span>
+                ${member(e)}
+                ${requestButton(sheet, e)}
+            </li>`).join('')}</ul>
+        </section>` : ''}
+        <section class="su-card">
             <h2>Teams <span class="su-count">${pairs.length}</span> <span class="su-count su-count-sub">${esc(count)}</span></h2>
             ${pairs.length ? `<ul class="su-list">${pairs.map(([a, b], i) => `<li class="su-team">
                     <span class="su-num">${i + 1}</span>
@@ -470,16 +480,7 @@
                         <div class="su-team-status${a.teamApproved ? ' is-approved' : ''}">${a.teamApproved ? '✓ Team approved' : 'Waiting for the organiser to approve'}</div>
                     </div>
                 </li>`).join('')}</ul>` : '<p class="su-empty">No teams yet. The organiser pairs players up.</p>'}
-        </section>
-        ${lone.length ? `<section class="su-card" id="su-looking">
-            <h2>Looking for a partner <span class="su-count">${lone.length}</span></h2>
-            ${lookingHint(sheet, lone)}
-            <ul class="su-list">${lone.map((e, i) => `<li class="su-row">
-                <span class="su-num">${i + 1}</span>
-                ${member(e)}
-                ${requestButton(sheet, e)}
-            </li>`).join('')}</ul>
-        </section>` : ''}`;
+        </section>`;
     }
 
     /** What to do next in the partner list, for a visitor who is enrolled and not yet in a team. */

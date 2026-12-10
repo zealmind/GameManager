@@ -3145,6 +3145,7 @@ button.koc-spot:not(.is-filled) {
 .signup-team-actions { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
 .signup-pair-select { max-width: 45%; font-size: 12px; padding: 5px 6px; border-radius: 8px; border: 1px solid var(--border); font-family: inherit; flex-shrink: 0; }
 .signup-suggest { margin-top: 4px; }
+.signup-teams-head { color: var(--success); }
 .enrolment-pending { display: block; font-size: 11px; font-weight: 600; color: var(--warning); }
 
 /* Sign-up form and the player dashboard */

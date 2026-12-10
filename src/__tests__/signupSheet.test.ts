@@ -718,6 +718,58 @@ describe('Signup sheet API', () => {
       expect(event.getTeams()).toHaveLength(2);
     });
 
+    it('breaks the team when a partner withdraws, leaving the other one looking for a partner', async () => {
+      const asha = await enrol('Asha', '9000000001');
+      const ben = await enrol('Ben', '9000000002');
+      const cara = await enrol('Cara', '9000000003', { partnerRequestId: ben.id });
+      await call('POST', `/events/${eventId}/signup/pairs`, { entryIds: [asha.id, ben.id], approve: true }, owner());
+      const event = db.getEvent(eventId)!;
+      expect(event.getTeams()).toHaveLength(1);
+
+      // Ben withdraws: the team leaves the event, Asha is back to looking (still approved), and
+      // Cara's request for Ben is dropped.
+      const r = await call('DELETE', `/public/signups/${token}/entries/${ben.id}`, undefined, { 'X-Edit-Key': ben.key });
+      expect(r.status).toBe(200);
+      expect(event.getTeams()).toHaveLength(0);
+      expect(event.players.size).toBe(0);
+      const entries = await ownerEntries();
+      expect(entries.map((e: any) => e.name).sort()).toEqual(['Asha', 'Cara']);
+      expect(entries.find((e: any) => e.id === asha.id)).toMatchObject({ pairedWithId: null, teamApproved: false, approved: true, teamLocked: false });
+      expect(entries.find((e: any) => e.id === cara.id)).toMatchObject({ partnerRequestId: null, partnerRequest: null });
+
+      // Re-paired and approved, Asha goes back into the event with her new partner.
+      await call('POST', `/events/${eventId}/signup/pairs`, { entryIds: [asha.id, cara.id], approve: true }, owner());
+      expect(event.getTeams()).toHaveLength(1);
+    });
+
+    it("keeps an organiser-added player on the sheet when their partner withdraws", async () => {
+      const dev = await db.createPlayer('Dev', ownerId);
+      const eli = await db.createPlayer('Eli', ownerId);
+      const event = db.getEvent(eventId)!;
+      event.addTeam(dev, eli);
+      const eliEntry = await enrol('Eli', '9000000005'); // takes over Eli's organiser row
+      await call('DELETE', `/public/signups/${token}/entries/${eliEntry.id}`, undefined, { 'X-Edit-Key': eliEntry.key });
+      expect(event.players.size).toBe(0);
+      const entries = await ownerEntries();
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({ name: 'Dev', pairedWithId: null, approved: true, addedByOrganizer: false });
+    });
+
+    it('will not let a player withdraw from a team in an event that has started', async () => {
+      const asha = await enrol('Asha', '9000000001');
+      const ben = await enrol('Ben', '9000000002');
+      const c = await enrol('Cara', '9000000003');
+      const d = await enrol('Dev', '9000000004');
+      await call('POST', `/events/${eventId}/signup/pairs`, { entryIds: [asha.id, ben.id], approve: true }, owner());
+      await call('POST', `/events/${eventId}/signup/pairs`, { entryIds: [c.id, d.id], approve: true }, owner());
+      const event = db.getEvent(eventId)!;
+      expect(event.validateCanStart().ok).toBe(true);
+      event.start();
+      const r = await call('DELETE', `/public/signups/${token}/entries/${ben.id}`, undefined, { 'X-Edit-Key': ben.key });
+      expect(r.status).toBe(400);
+      expect(r.json.error).toMatch(/started/);
+    });
+
     it('will not add a team whose player is already in another team on the event', async () => {
       const fay = await enrol('Fay', '9000000006');
       const gus = await enrol('Gus', '9000000007');

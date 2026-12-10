@@ -245,6 +245,25 @@ function resolvePartnerChoice(
   return { ok: true, value: { partnerRequestId: picked.id, partnerRequest: picked.name } };
 }
 
+/**
+ * Someone leaving the sheet who is in a team on the event: the event only holds whole teams,
+ * so the team comes out of the event and their partner goes back to looking for a partner
+ * (kept on the sheet even if the organiser added them on the event page).
+ * Refused once the event has started: that would retire the partner mid-event.
+ */
+async function leaveEventTeam(event: Event | undefined, entry: SignupEntry, startedError: string)
+  : Promise<{ ok: true } | { ok: false; error: string; status: number }> {
+  if (!event || !isPairingEvent(event) || !entry.playerId) return { ok: true };
+  const mateId = event.getTeamMate(entry.playerId);
+  if (!mateId) return { ok: true };
+  if (event.isStarted()) return { ok: false, error: startedError, status: 400 };
+  const mateEntry = store.listEntries(event.id).find(e => e.playerId === mateId);
+  if (mateEntry) await store.keepOnSheet(event.id, mateEntry.id);
+  event.removeTeam(entry.playerId);
+  await db.persistEvent(event.id);
+  return { ok: true };
+}
+
 function sendError(res: any, result: { error: string; status?: number }) {
   return res.status(result.status ?? 400).json({ error: result.error });
 }
@@ -395,8 +414,12 @@ router.delete('/:eventId/signup/entries/:entryId', ...guards, ownerAction(async 
   if (store.getEntry(event.id, req.params.entryId)?.source === 'ORGANIZER') {
     return res.status(400).json({ error: 'This player was added on the event page — remove them there' });
   }
-  const removed = await store.removeEntry(event.id, req.params.entryId);
-  if (!removed) return res.status(404).json({ error: 'Enrolment not found' });
+  const entry = store.getEntry(event.id, req.params.entryId);
+  if (!entry) return res.status(404).json({ error: 'Enrolment not found' });
+  const left = await leaveEventTeam(event, entry,
+    'This player is in a team on an event that has started — change it in the Players tab');
+  if (!left.ok) return sendError(res, left);
+  await store.removeEntry(event.id, entry.id);
   res.json(await ownerView(event));
 }));
 
@@ -684,6 +707,9 @@ publicSignupRoutes.delete('/:token/entries/:entryId', publicAction(async (sheet,
     return res.status(403).json({ error: 'You can only change enrolments made from this device' });
   }
   if (!requireOpen(sheet, res)) return;
+  const left = await leaveEventTeam(db.getEvent(sheet.eventId), entry,
+    'Your team is playing in an event that has started — ask the organiser to change it');
+  if (!left.ok) return sendError(res, left);
   await store.removeEntry(sheet.eventId, entry.id);
   res.json(await publicView(sheet, parseEditKeys(req.headers['x-edit-keys']), user));
 }));

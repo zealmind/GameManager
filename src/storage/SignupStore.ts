@@ -218,6 +218,7 @@ export class SignupStore {
          name = excluded.name,
          phone = excluded.phone,
          payment_status = excluded.payment_status,
+         source = excluded.source,
          updated_at = excluded.updated_at,
          paid_at = excluded.paid_at,
          player_id = excluded.player_id,
@@ -553,7 +554,15 @@ export class SignupStore {
   async removeEntry(eventId: string, entryId: string): Promise<boolean> {
     const map = this.entries.get(eventId);
     if (!map?.has(entryId)) return false;
-    await Promise.all(this.releaseMate(map, map.get(entryId)!));
+    const writes = this.releaseMate(map, map.get(entryId)!);
+    // Requests for someone who left are dropped: whoever asked is back to choosing.
+    for (const other of map.values()) {
+      if (other.partnerRequestId !== entryId) continue;
+      const next = { ...other, partnerRequestId: null, partnerRequest: null, updatedAt: nowIso() };
+      map.set(other.id, next);
+      writes.push(this.saveEntry(next));
+    }
+    await Promise.all(writes);
     await this.db().execute('DELETE FROM signup_entries WHERE id = ?', [entryId]);
     map.delete(entryId);
     return true;
@@ -660,6 +669,18 @@ export class SignupStore {
       writes.push(this.saveEntry(nextB));
     }
     await Promise.all(writes);
+  }
+
+  /**
+   * Keep an organiser-added row on the sheet after its player leaves the event (their partner
+   * withdrew): it becomes an ordinary enrolment, still approved, looking for a partner.
+   */
+  async keepOnSheet(eventId: string, entryId: string): Promise<void> {
+    const e = this.getEntry(eventId, entryId);
+    if (!e || e.source !== 'ORGANIZER') return;
+    const next = { ...e, source: 'SIGNUP' as const, approved: true, updatedAt: nowIso() };
+    this.entryMap(eventId).set(entryId, next);
+    await this.saveEntry(next);
   }
 
   /** Tie enrolments to the event players they were added as. */
