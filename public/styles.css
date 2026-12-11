@@ -1122,6 +1122,13 @@ a.nav-btn {
     flex-shrink: 0;
 }
 
+/* Rotating doubles: sitting out allotments after a late forfeit. */
+.player-sitout-note {
+    font-size: 11px;
+    color: var(--warning);
+    font-weight: 500;
+}
+
 /* ── Knockouts ── */
 .event-end-actions {
     display: flex;

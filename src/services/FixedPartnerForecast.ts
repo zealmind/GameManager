@@ -65,6 +65,23 @@ export interface ForecastTeam {
   arrived: boolean;
 }
 
+/** When the first game of the event started (the late grace clock starts here). */
+export function firstGameStartOf(event: Event): Date | undefined {
+  let first: number | undefined;
+  for (const g of [...event.gameHistory, ...event.games]) {
+    if (!g.startedAt) continue;
+    const t = new Date(g.startedAt).getTime();
+    if (Number.isFinite(t) && (first === undefined || t < first)) first = t;
+  }
+  return first === undefined ? undefined : new Date(first);
+}
+
+/** The 15 minutes from the first game's start are up. */
+export function lateGraceOver(event: Event, now: Date = new Date()): boolean {
+  const first = firstGameStartOf(event);
+  return !!first && now.getTime() - first.getTime() >= LATE_GRACE_MS;
+}
+
 export function matchupKey(teamIdA: string, teamIdB: string): string {
   return teamIdA < teamIdB ? `${teamIdA}::${teamIdB}` : `${teamIdB}::${teamIdA}`;
 }
@@ -129,18 +146,11 @@ export class FixedPartnerForecast {
 
   /** When the first game of the event started (the grace clock starts here). */
   firstGameStart(): Date | undefined {
-    let first: number | undefined;
-    for (const g of [...this.event.gameHistory, ...this.event.games]) {
-      if (!g.startedAt) continue;
-      const t = new Date(g.startedAt).getTime();
-      if (Number.isFinite(t) && (first === undefined || t < first)) first = t;
-    }
-    return first === undefined ? undefined : new Date(first);
+    return firstGameStartOf(this.event);
   }
 
   graceOver(): boolean {
-    const first = this.firstGameStart();
-    return !!first && this.now.getTime() - first.getTime() >= LATE_GRACE_MS;
+    return lateGraceOver(this.event, this.now);
   }
 
   /** Games left to allot in the whole event, and the rounds they need on these courts. */

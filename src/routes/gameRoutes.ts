@@ -82,7 +82,7 @@ router.post('/:eventId/schedule', withEventAccess as any, loadEvent as any, reje
     }
 
     const game = result.game!;
-    const playerIds = [...game.players.team1, ...game.players.team2];
+    const playerIds = [...game.players.team1, ...game.players.team2, ...(result.updatedRegistrations || [])];
     await Promise.all([
       db.persistNewGame(game, false),
       db.persistRegistrations(req.params.eventId as string, playerIds),
@@ -173,7 +173,7 @@ router.post('/:eventId/courts/:courtId/allot-manual', withEventAccess as any, lo
         });
       }
       // completePartialGame already set PLAYING and pushed the game
-      const partialPlayerIds = [...result.game.players.team1, ...result.game.players.team2];
+      const partialPlayerIds = [...result.game.players.team1, ...result.game.players.team2, ...(result.updatedRegistrations || [])];
       await Promise.all([
         db.persistNewGame(result.game, false),
         db.persistRegistrations(req.params.eventId as string, partialPlayerIds),
@@ -191,9 +191,11 @@ router.post('/:eventId/courts/:courtId/allot-manual', withEventAccess as any, lo
     }
 
     event.games.push(game);
+    // Rotating doubles: players sitting out after a late forfeit count this allotment too.
+    const skipped = schedulingService.countDownSkippedAllotments(event);
     await Promise.all([
       db.persistNewGame(game, false),
-      db.persistRegistrations(req.params.eventId as string, allGamePlayers),
+      db.persistRegistrations(req.params.eventId as string, [...allGamePlayers, ...skipped]),
     ]);
     res.status(201).json(withEventStatus(req, game));
   } catch (err) {
@@ -229,7 +231,7 @@ router.post('/:eventId/courts/:courtId/allot', withEventAccess as any, loadEvent
     }
 
     const game = result.game!;
-    const playerIds = [...game.players.team1, ...game.players.team2];
+    const playerIds = [...game.players.team1, ...game.players.team2, ...(result.updatedRegistrations || [])];
     // New game row + updated player registrations (WAITING→PLAYING)
     await Promise.all([
       db.persistNewGame(game, false),
@@ -335,10 +337,13 @@ router.post('/:eventId/games/:gameId/forfeit', withEventAccess as any, loadEvent
     const game = result.game!;
     const playerIds = [...game.players.team1, ...game.players.team2];
     await Promise.all([
-      db.persistNewGame(game, true),
+      // Rotating doubles: the match is cancelled rather than recorded.
+      result.cancelled
+        ? db.client.execute('DELETE FROM games WHERE id = ?', [game.id])
+        : db.persistNewGame(game, true),
       db.persistRegistrations(req.params.eventId as string, playerIds),
     ]);
-    res.json(withEventStatus(req, game));
+    res.json(withEventStatus(req, { ...game, ...(result.cancelled ? { cancelled: true } : {}) }));
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
   }

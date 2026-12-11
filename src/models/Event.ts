@@ -449,7 +449,8 @@ export class Event {
     const availablePlayers = Array.from(this.registrations.values()).filter(r => !['UNAVAILABLE', 'AWAY', 'RETIRED'].includes(r.status));
 
     availablePlayers.forEach(reg => {
-      this.updateRegistration(reg.playerId, { targetGames: this.totalGamesToPlay });
+      // Games lost to late forfeits (rotating doubles) stay lost.
+      this.updateRegistration(reg.playerId, { targetGames: Math.max(0, this.totalGamesToPlay - (reg.forfeitedGames ?? 0)) });
     });
   }
 
@@ -507,19 +508,20 @@ export class Event {
   }
 
   private applyTargetGamesChange(newTarget: number): void {
-    const oldTarget = this.totalGamesToPlay;
     this.totalGamesToPlay = newTarget;
 
     for (const reg of this.registrations.values()) {
       if (reg.status === 'RETIRED') continue;
 
-      const wasFulfilled = reg.gamesPlayedCount >= oldTarget || reg.status === 'FULLFILLED';
-      this.updateRegistration(reg.playerId, { targetGames: newTarget });
+      const wasFulfilled = reg.gamesPlayedCount >= reg.targetGames || reg.status === 'FULLFILLED';
+      // Games lost to late forfeits (rotating doubles) stay lost.
+      const playerTarget = Math.max(0, newTarget - (reg.forfeitedGames ?? 0));
+      this.updateRegistration(reg.playerId, { targetGames: playerTarget });
       const updated = this.registrations.get(reg.playerId);
       if (!updated) continue;
       if (updated.status === 'PLAYING' || updated.status === 'UNAVAILABLE') continue;
 
-      if (updated.gamesPlayedCount >= newTarget) {
+      if (updated.gamesPlayedCount >= playerTarget) {
         if (updated.status === 'WAITING' || updated.status === 'FULLFILLED') {
           updated.status = 'AWAY';
         }

@@ -3,7 +3,7 @@ import { Event, teamKey, type EventTeam, type KnockoutFormat } from '../models/E
 import { Game, createGame, FORFEIT_LOSER_POINTS, FORFEIT_WINNER_POINTS, type GameSide } from '../models/Game';
 import { Player } from '../models/Player';
 import { isValidGameScore } from '../utils/scoreValidation';
-import { FixedPartnerForecast, eventSides, gameTeamId, matchupKey, type ForecastSide } from './FixedPartnerForecast';
+import { FixedPartnerForecast, eventSides, gameTeamId, lateGraceOver, matchupKey, type ForecastSide } from './FixedPartnerForecast';
 import {
   KNOCKOUT_FORMATS,
   KNOCKOUT_TEAMS,
@@ -28,6 +28,10 @@ export interface ScheduleResult {
   newGames?: Game[];
   /** Knockouts: unstarted allotments removed by this action. */
   removedGames?: Game[];
+  /** Registrations changed besides the game's own players (rotating doubles sit-out countdown). */
+  updatedRegistrations?: string[];
+  /** Rotating doubles forfeit: the match was cancelled rather than recorded. */
+  cancelled?: boolean;
 }
 
 export interface KnockoutResult {
@@ -119,14 +123,58 @@ export class SchedulingService {
    * that were pulled in while away, which go back to AWAY.
    */
   private releaseGamePlayers(event: Event, game: Game): void {
-    const awaySides = new Set(game.awaySides || []);
     for (const side of ['team1', 'team2'] as const) {
-      const status = awaySides.has(side) ? 'AWAY' : 'WAITING';
       for (const pid of game.players[side]) {
         const reg = event.getRegistration(pid);
-        if (reg) reg.status = status;
+        if (reg) reg.status = this.isAwayInGame(game, side, pid) ? 'AWAY' : 'WAITING';
       }
     }
+  }
+
+  /** Was this player away when the game was allotted? Rotating doubles names the player; fixed sides flag the side. */
+  private isAwayInGame(game: Game, side: GameSide, playerId: string): boolean {
+    if (!game.awaySides?.includes(side)) return false;
+    return game.awayPlayerIds ? game.awayPlayerIds.includes(playerId) : true;
+  }
+
+  // ── Rotating doubles: players 15+ minutes late ──
+
+  /** Allotments a player sits out after a late forfeit. */
+  static readonly LATE_FORFEIT_SKIP_ALLOTMENTS = 2;
+
+  /**
+   * Rotating doubles: a late player (away and never played) who is due to be put into
+   * the next allotment — once the 15-minute grace is over and they are not sitting out
+   * allotments after an earlier forfeit.
+   */
+  private dueLatePlayer(event: Event, now: Date = new Date()): string | undefined {
+    if (event.isFixedPartnerDoubles() || event.isSinglesRoundRobin() || event.isKingOfCourts()) return undefined;
+    if (!lateGraceOver(event, now)) return undefined;
+    const played = new Set<string>();
+    for (const g of event.gameHistory) for (const pid of [...g.players.team1, ...g.players.team2]) played.add(pid);
+    for (const reg of event.registrations.values()) {
+      if (reg.status !== 'AWAY' && reg.status !== 'UNAVAILABLE') continue;
+      if (played.has(reg.playerId)) continue; // arrived earlier, now on a break
+      if (reg.gamesPlayedCount >= reg.targetGames) continue;
+      if ((reg.skipAllotments ?? 0) > 0) continue;
+      return reg.playerId;
+    }
+    return undefined;
+  }
+
+  /**
+   * Rotating doubles: one more allotment has been made, so players sitting out after a
+   * late forfeit are one closer to being allotted again. Returns the players changed.
+   */
+  countDownSkippedAllotments(event: Event): string[] {
+    const changed: string[] = [];
+    for (const reg of event.registrations.values()) {
+      if ((reg.skipAllotments ?? 0) <= 0) continue;
+      reg.skipAllotments = reg.skipAllotments! - 1;
+      if (!reg.skipAllotments) delete reg.skipAllotments;
+      changed.push(reg.playerId);
+    }
+    return changed;
   }
 
   /**
@@ -439,6 +487,8 @@ export class SchedulingService {
         const reg = event.getRegistration(p.id);
         if (!reg || reg.status !== 'WAITING') return false;
         if (event.isSinglesRoundRobin() && this.isSinglesResting(reg)) return false;
+        // Rotating doubles: sitting out allotments after a late forfeit.
+        if ((reg.skipAllotments ?? 0) > 0) return false;
         const priority = this.getPlayerPriority(p.id, event);
         return priority > 0;
       })
@@ -704,10 +754,12 @@ export class SchedulingService {
       event.updateRegistration(pid, { status: 'PLAYING' });
     }
     event.games.push(game);
+    const updatedRegistrations = this.countDownSkippedAllotments(event);
     return {
       success: true,
       game,
       warning,
+      ...(updatedRegistrations.length ? { updatedRegistrations } : {}),
     };
   }
 
@@ -747,6 +799,21 @@ export class SchedulingService {
     // Fixed sides (teams, or players in singles): rematch look-ahead, late arrivals, forfeits.
     if (event.isFixedPartnerDoubles() || event.isSinglesRoundRobin()) {
       return this.assignSidesGame(event, eventId, courtId);
+    }
+
+    // Rotating doubles: a player 15+ minutes late goes into the next allotment, flagged away.
+    // If they still aren't here the organizer can forfeit (the match is cancelled).
+    const late = this.dueLatePlayer(event);
+    if (late) {
+      const others = available.filter(p => p.id !== late);
+      const best = others.length >= 3 ? this.findBest2v2(others, event, [late], []) : null;
+      if (best) {
+        const result = this.commitAssignment(event, eventId, courtId, best);
+        const game = result.game!;
+        game.awaySides = [game.players.team1.includes(late) ? 'team1' : 'team2'];
+        game.awayPlayerIds = [late];
+        return result;
+      }
     }
 
     if (available.length < 3) {
@@ -857,10 +924,9 @@ export class SchedulingService {
     const game = event.games[gameIndex];
     if (game.completed) return { success: false, reason: 'Game already completed' };
 
-    const awaySides = new Set(game.awaySides || []);
     for (const side of ['team1', 'team2'] as const) {
-      const status = awaySides.has(side) ? 'AWAY' : 'WAITING';
       for (const pid of game.players[side]) {
+        const status = this.isAwayInGame(game, side, pid) ? 'AWAY' : 'WAITING';
         if (event.isFixedPartnerDoubles()) {
           event.setTeamStatus(pid, status);
         } else {
@@ -884,6 +950,10 @@ export class SchedulingService {
     if (!game.awaySides?.includes(side)) return { success: false, reason: 'That team is not marked away' };
     game.awaySides = game.awaySides.filter(s => s !== side);
     if (!game.awaySides.length) delete game.awaySides;
+    if (game.awayPlayerIds) {
+      game.awayPlayerIds = game.awayPlayerIds.filter(pid => !game.players[side].includes(pid));
+      if (!game.awayPlayerIds.length) delete game.awayPlayerIds;
+    }
     return { success: true, game };
   }
 
@@ -900,7 +970,8 @@ export class SchedulingService {
     if (!event) return { success: false, reason: 'Event not found' };
     const singles = event.isSinglesRoundRobin();
     if (!event.isFixedPartnerDoubles() && !singles) {
-      return { success: false, reason: 'Forfeits are only available for fixed partner doubles and singles' };
+      if (event.isKingOfCourts()) return { success: false, reason: 'Forfeits are not used in King of the Courts' };
+      return this.forfeitRotatingGame(event, gameId, absent);
     }
     const noun = singles ? 'player' : 'team';
     if (event.isComplete()) return { success: false, reason: 'Event has been ended' };
@@ -953,6 +1024,42 @@ export class SchedulingService {
     return { success: true, game };
   }
 
+  /**
+   * Rotating doubles: the late player put into this allotment hasn't turned up.
+   * The match is cancelled (no result); the late player loses one game from their
+   * allowance and sits out the next two allotments; everyone else goes back to waiting.
+   */
+  private forfeitRotatingGame(event: Event, gameId: string, absent: GameSide | 'both'): ScheduleResult {
+    if (event.isComplete()) return { success: false, reason: 'Event has been ended' };
+    if (!['team1', 'team2', 'both'].includes(absent)) return { success: false, reason: 'Choose which player is absent' };
+    const game = event.games.find(g => g.id === gameId);
+    if (!game) return { success: false, reason: 'Game not found' };
+    if (game.completed) return { success: false, reason: 'Game already completed' };
+    if (game.started) return { success: false, reason: 'Game has already started' };
+    const sides: GameSide[] = absent === 'both' ? ['team1', 'team2'] : [absent];
+    // Only a late player the scheduler put in (named in awayPlayerIds) can forfeit.
+    const late = new Set(game.awayPlayerIds || []);
+    const absentIds = sides.flatMap(side => game.players[side].filter(pid => late.has(pid)));
+    if (!absentIds.length || !sides.every(side => game.awaySides?.includes(side))) {
+      return { success: false, reason: game.awaySides?.length ? 'Only a player marked away can forfeit' : 'All players are here — no forfeit needed' };
+    }
+
+    event.games = event.games.filter(g => g.id !== game.id);
+    for (const pid of [...game.players.team1, ...game.players.team2]) {
+      const reg = event.getRegistration(pid);
+      if (!reg) continue;
+      if (absentIds.includes(pid)) {
+        reg.status = 'AWAY';
+        reg.forfeitedGames = (reg.forfeitedGames ?? 0) + 1;
+        reg.targetGames = Math.max(reg.gamesPlayedCount, reg.targetGames - 1);
+        reg.skipAllotments = SchedulingService.LATE_FORFEIT_SKIP_ALLOTMENTS;
+      } else {
+        reg.status = 'WAITING';
+      }
+    }
+    return { success: true, game, cancelled: true };
+  }
+
   startGame(eventId: string, gameId: string): ScheduleResult {
     const event = this.db.getEvent(eventId);
     if (!event) return { success: false, reason: 'Event not found' };
@@ -992,6 +1099,7 @@ export class SchedulingService {
     game.startedAt = new Date();
     // Starting the game means everyone turned up.
     delete game.awaySides;
+    delete game.awayPlayerIds;
     return { success: true, game };
   }
 

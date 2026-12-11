@@ -3872,17 +3872,27 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
             const team1Players = g.team1.map(p => getGamePlayerDisplayName(p.id, status, nickMap));
             const team2Players = g.team2.map(p => getGamePlayerDisplayName(p.id, status, nickMap));
             const awaySides = g.awaySides || [];
-            const awayRows = awaySides.map(side => `
+            // Rotating doubles names the late player (their partner for this game is here).
+            const awayPlayerIds = g.awayPlayerIds || [];
+            const rotatingLate = awayPlayerIds.length > 0;
+            const awayRows = awaySides.map(side => {
+                const who = rotatingLate
+                    ? (g[side] || []).filter(p => awayPlayerIds.includes(p.id)).map(p => getGamePlayerDisplayName(p.id, status, nickMap)).join(' / ')
+                    : courtGameTeamName(g, side, status, nickMap);
+                const why = rotatingLate ? 'is 15+ minutes late' : 'is away — needed now to avoid a rematch';
+                return `
                 <div class="court-allot-warning court-away-row">
-                    <span><strong>${escapeHtml(courtGameTeamName(g, side, status, nickMap))}</strong> is away — needed now to avoid a rematch</span>
+                    <span><strong>${escapeHtml(who)}</strong> ${why}</span>
                     <button class="btn btn-success btn-sm mark-available-btn" data-game-id="${g.id}" data-court-id="${court.courtId}" data-side="${side}">Mark Available</button>
-                </div>
-            `).join('');
-            const forfeitLabel = awaySides.length === 2
-                ? 'Forfeit (both away)'
-                : awaySides.length === 1
-                    ? `Forfeit — ${escapeHtml(courtGameTeamName(g, awaySides[0] === 'team1' ? 'team2' : 'team1', status, nickMap))} ${isSinglesEvent(status) ? 'wins' : 'win'} 11–5`
-                    : '';
+                </div>`;
+            }).join('');
+            const forfeitLabel = rotatingLate
+                ? 'Forfeit — cancel match'
+                : awaySides.length === 2
+                    ? 'Forfeit (both away)'
+                    : awaySides.length === 1
+                        ? `Forfeit — ${escapeHtml(courtGameTeamName(g, awaySides[0] === 'team1' ? 'team2' : 'team1', status, nickMap))} ${isSinglesEvent(status) ? 'wins' : 'win'} 11–5`
+                        : '';
             courtsHtml += `
                 <div class="game-card court-game-card" data-game-id="${g.id}">
                     ${allotmentWarning ? `<div class="court-allot-warning">${escapeHtml(allotmentWarning)}</div>` : ''}
@@ -3891,7 +3901,7 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
                     <div class="court-footer">
                         <button class="btn btn-success btn-sm start-game-btn" data-game-id="${g.id}">Start Game</button>
                         <button class="btn btn-secondary btn-sm cancel-allot-btn" data-court-id="${court.courtId}">Cancel Allotment</button>
-                        ${awaySides.length ? `<button class="btn btn-warning btn-sm forfeit-game-btn" data-game-id="${g.id}" data-court-id="${court.courtId}" data-absent="${awaySides.length === 2 ? 'both' : awaySides[0]}">${forfeitLabel}</button>` : ''}
+                        ${awaySides.length ? `<button class="btn btn-warning btn-sm forfeit-game-btn" data-game-id="${g.id}" data-court-id="${court.courtId}" data-absent="${awaySides.length === 2 ? 'both' : awaySides[0]}"${rotatingLate ? ' data-rotating="1"' : ''}>${forfeitLabel}</button>` : ''}
                     </div>
                 </div>
             `;
@@ -3995,6 +4005,7 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
                             <div class="player-row${p.pending ? ' status-pending' : ''}">
                                 <div class="player-info">
                                     <div class="player-name">${getPlayerListDisplayName(p, nickNameMap, true)}<span class="games-played-badge">${p.gamesPlayed || 0}</span></div>
+                                    ${p.skipAllotments ? `<div class="player-sitout-note">Late forfeit — sits out ${p.skipAllotments} more allotment${p.skipAllotments === 1 ? '' : 's'}</div>` : ''}
                                 </div>
                                 ${showActions ? getPlayerActionButtons(p) : ''}
                             </div>
@@ -5751,7 +5762,7 @@ function bindEventDetailActions(eventId, event, status) {
                         deadlockCourtErrors.delete(courtId);
                         const warning = res.warning || res.allotmentWarning;
                         if (res.awaySides && res.awaySides.length) {
-                            const awayNoun = isSinglesEvent(status) ? 'player' : 'team';
+                            const awayNoun = isFixedPartnerEvent(status) ? 'team' : 'player';
                             showToast(`Court ${courtId} allotted — ${res.awaySides.length === 2 ? `both ${awayNoun}s are` : `a ${awayNoun} is`} away but needed now`, { warning: true });
                             if (warning) allotmentCourtWarnings.set(courtId, warning);
                             else allotmentCourtWarnings.delete(courtId);
@@ -5825,12 +5836,14 @@ function bindEventDetailActions(eventId, event, status) {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const { courtId, gameId, side } = btn.dataset;
-                showToast(`${isSinglesEvent(status) ? 'Player' : 'Team'} marked available`);
+                showToast(`${isFixedPartnerEvent(status) ? 'Team' : 'Player'} marked available`);
                 runEventMutation(eventId, {
                     apply: draft => {
                         const court = findDraftCourt(draft, courtId);
                         if (court?.game?.id === gameId) {
                             court.game.awaySides = (court.game.awaySides || []).filter(s => s !== side);
+                            const sideIds = new Set((court.game[side] || []).map(p => p.id));
+                            court.game.awayPlayerIds = (court.game.awayPlayerIds || []).filter(id => !sideIds.has(id));
                         }
                     },
                     request: () => api(mutationUrl(`/events/${eventId}/games/${gameId}/available`), {
@@ -5845,13 +5858,15 @@ function bindEventDetailActions(eventId, event, status) {
         container.querySelectorAll('.forfeit-game-btn').forEach(btn => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                const { courtId, gameId, absent } = btn.dataset;
+                const { courtId, gameId, absent, rotating } = btn.dataset;
                 const noun = isSinglesEvent(status) ? 'player' : 'team';
-                const message = absent === 'both'
-                    ? `Both ${noun}s are away. Record a forfeit? Both ${noun}s lose 5–11 and will not be paired again.`
-                    : `Record a forfeit? The ${noun} that is here wins 11–5, the away ${noun} loses and they will not be paired again.`;
+                const message = rotating
+                    ? 'Forfeit for the late player? The match is cancelled, the late player loses one of their games and sits out the next 2 allotments. The others go back to waiting.'
+                    : absent === 'both'
+                        ? `Both ${noun}s are away. Record a forfeit? Both ${noun}s lose 5–11 and will not be paired again.`
+                        : `Record a forfeit? The ${noun} that is here wins 11–5, the away ${noun} loses and they will not be paired again.`;
                 if (!confirm(message)) return;
-                showToast(`Court ${courtId}: ${absent === 'both' ? `Both ${noun}s forfeited` : 'Forfeit recorded'}`);
+                showToast(`Court ${courtId}: ${rotating ? 'Match cancelled — late player forfeits a game' : absent === 'both' ? `Both ${noun}s forfeited` : 'Forfeit recorded'}`);
                 runEventMutation(eventId, {
                     request: () => api(mutationUrl(`/events/${eventId}/games/${gameId}/forfeit`), {
                         method: 'POST',

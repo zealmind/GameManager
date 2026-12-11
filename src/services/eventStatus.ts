@@ -25,6 +25,7 @@ export function buildEventStatus(event: Event): any {
         scores: active.scores,
         allotmentWarning: active.allotmentWarning || null,
         awaySides: active.awaySides || [],
+        awayPlayerIds: active.awayPlayerIds || [],
         knockoutStage: active.knockoutStage || null,
       } : null
     });
@@ -101,6 +102,9 @@ export function buildEventStatus(event: Event): any {
         gamesPlayed: reg?.gamesPlayedCount || 0,
         targetGames: reg?.targetGames || 0,
         status: reg?.status || 'UNKNOWN',
+        // Rotating doubles late forfeits.
+        ...(reg?.skipAllotments ? { skipAllotments: reg.skipAllotments } : {}),
+        ...(reg?.forfeitedGames ? { forfeitedGames: reg.forfeitedGames } : {}),
         partners: partnerIds.map(playerName),
         partnerIds,
         fixedPartnerId,

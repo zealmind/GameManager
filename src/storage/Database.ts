@@ -280,12 +280,18 @@ export class Database {
   }
 
   private async migrateAddConsecutiveGamesPlayed(): Promise<void> {
-    try {
-      await this.client.execute(
-        'ALTER TABLE registrations ADD COLUMN consecutive_games_played INTEGER NOT NULL DEFAULT 0'
-      );
-    } catch {
-      // column already exists
+    const stmts = [
+      'ALTER TABLE registrations ADD COLUMN consecutive_games_played INTEGER NOT NULL DEFAULT 0',
+      // Rotating doubles late forfeits.
+      'ALTER TABLE registrations ADD COLUMN forfeited_games INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE registrations ADD COLUMN skip_allotments INTEGER NOT NULL DEFAULT 0',
+    ];
+    for (const sql of stmts) {
+      try {
+        await this.client.execute(sql);
+      } catch {
+        // column already exists
+      }
     }
   }
 
@@ -363,9 +369,11 @@ export class Database {
 
   private registrationUpsertStmt(r: EventPlayerRegistration): { sql: string; args: any[] } {
     return {
-      sql: `INSERT INTO registrations (eventId, playerId, gamesPlayedCount, status, targetGames, partners, priority, nick_name, fixed_partner_id, consecutive_games_played)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sql: `INSERT INTO registrations (eventId, playerId, gamesPlayedCount, status, targetGames, partners, priority, nick_name, fixed_partner_id, consecutive_games_played, forfeited_games, skip_allotments)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(eventId, playerId) DO UPDATE SET
+              forfeited_games = excluded.forfeited_games,
+              skip_allotments = excluded.skip_allotments,
               gamesPlayedCount = excluded.gamesPlayedCount,
               status = excluded.status,
               targetGames = excluded.targetGames,
@@ -385,6 +393,8 @@ export class Database {
         r.nickName ?? null,
         r.fixedPartnerId ?? null,
         r.consecutiveGamesPlayed ?? 0,
+        r.forfeitedGames ?? 0,
+        r.skipAllotments ?? 0,
       ],
     };
   }
@@ -419,6 +429,7 @@ export class Database {
           ...g.players,
           ...(g.allotmentWarning ? { allotmentWarning: g.allotmentWarning } : {}),
           ...(g.awaySides?.length ? { awaySides: g.awaySides } : {}),
+          ...(g.awayPlayerIds?.length ? { awayPlayerIds: g.awayPlayerIds } : {}),
           ...(g.knockoutStage ? { knockoutStage: g.knockoutStage } : {}),
         }),
         g.scores != null ? JSON.stringify(g.scores) : null,
@@ -651,7 +662,7 @@ export class Database {
         'SELECT id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city, source, leaderboard_review, knockout_state FROM events'
       );
       const regRows = await this.client.execute(
-        'SELECT eventId, playerId, gamesPlayedCount, status, targetGames, partners, priority, nick_name, fixed_partner_id, consecutive_games_played FROM registrations'
+        'SELECT eventId, playerId, gamesPlayedCount, status, targetGames, partners, priority, nick_name, fixed_partner_id, consecutive_games_played, forfeited_games, skip_allotments FROM registrations'
       );
       const gameRows = await this.client.execute(
         `SELECT id, eventId, gameNumber, courtId, players, scores, createdAt,
@@ -677,6 +688,8 @@ export class Database {
           consecutiveGamesPlayed: row.consecutive_games_played != null
             ? Number(row.consecutive_games_played)
             : 0,
+          ...(Number(row.forfeited_games) > 0 ? { forfeitedGames: Number(row.forfeited_games) } : {}),
+          ...(Number(row.skip_allotments) > 0 ? { skipAllotments: Number(row.skip_allotments) } : {}),
         };
         const list = regsByEvent.get(reg.eventId) || [];
         list.push(reg);
@@ -699,6 +712,9 @@ export class Database {
         const forfeit = row.forfeit === 'team1' || row.forfeit === 'team2' || row.forfeit === 'both'
           ? row.forfeit
           : undefined;
+        const awayPlayerIds = Array.isArray(playersRaw?.awayPlayerIds)
+          ? playersRaw.awayPlayerIds.filter((s: any) => typeof s === 'string')
+          : [];
         const knockoutStage = KNOCKOUT_STAGES.includes(playersRaw?.knockoutStage) ? playersRaw.knockoutStage : undefined;
         const scores = row.scores == null
           ? undefined
@@ -721,6 +737,7 @@ export class Database {
             ? { winnerTeam: Number(row.winner_team) as 1 | 2 }
             : {}),
           ...(awaySides.length ? { awaySides } : {}),
+          ...(awayPlayerIds.length ? { awayPlayerIds } : {}),
           ...(forfeit ? { forfeit } : {}),
           ...(knockoutStage ? { knockoutStage } : {}),
         };

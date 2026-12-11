@@ -26,6 +26,11 @@ export interface Game {
    * (pulled in because they were needed). Cancelling the allotment sends them back to AWAY.
    */
   awaySides?: GameSide[];
+  /**
+   * Rotating doubles: the player(s) on the away side(s) who are actually away (their
+   * partner for this game is present). Absent for formats with fixed sides.
+   */
+  awayPlayerIds?: string[];
   /** Fixed partner doubles: the side(s) that forfeited. The game counts as played for both teams. */
   forfeit?: GameSide | 'both';
   /** Fixed partner doubles / singles: knockout match this game belongs to (absent for league games). */
