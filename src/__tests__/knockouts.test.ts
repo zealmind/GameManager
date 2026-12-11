@@ -231,6 +231,84 @@ describe('Knockouts (fixed partner doubles)', () => {
     expect(scheduler.cancelKnockouts(event.id).reason).toBe('A knockout match has already started');
   });
 
+  describe('singles', () => {
+    async function singlesLeague(count: number, courts: number) {
+      const event = await db.createEvent('Singles', 3, courts, OWNER, 'SINGLES_ROUND_ROBIN');
+      const players: Player[] = [];
+      for (let i = 0; i < count; i++) {
+        const p = await db.createPlayer(`P${i}`, OWNER);
+        event.addPlayer(p);
+        players.push(p);
+      }
+      event.start();
+      return { event, players };
+    }
+
+    /** Finished 1v1 league game. */
+    function playedSingles(event: Event, a: Player, b: Player, scores: [number, number]) {
+      const game = createGame(event.id, 1, [a.id], [b.id]);
+      game.started = true;
+      game.completed = true;
+      game.scores = scores;
+      event.gameHistory.push(game);
+      for (const p of [a, b]) event.getRegistration(p.id)!.gamesPlayedCount++;
+    }
+
+    it('seeds players and runs semi-finals with a 3rd place match', async () => {
+      const { event, players } = await singlesLeague(5, 2);
+      const [P0, P1, P2, P3, P4] = players;
+      // P0 3 wins, P1 2, P2 1 (+), P3 1 (−), P4 0.
+      playedSingles(event, P0, P1, [11, 9]);
+      playedSingles(event, P0, P2, [11, 5]);
+      playedSingles(event, P0, P3, [11, 3]);
+      playedSingles(event, P1, P4, [11, 2]);
+      playedSingles(event, P1, P3, [11, 8]);
+      playedSingles(event, P2, P4, [11, 1]);
+      playedSingles(event, P3, P4, [11, 9]);
+      expect(leagueStandings(event).map(s => s.teamId)).toEqual([P0.id, P1.id, P2.id, P3.id, P4.id]);
+
+      const res = scheduler.startKnockouts(event.id, 'SEMIFINAL', true);
+      expect(res.success).toBe(true);
+      const sf1 = activeOn(event, 1)!;
+      const sf2 = activeOn(event, 2)!;
+      expect(sf1.players).toEqual({ team1: [P0.id], team2: [P3.id] });
+      expect(sf2.players).toEqual({ team1: [P1.id], team2: [P2.id] });
+      expect(event.getRegistration(P0.id)!.status).toBe('PLAYING');
+      expect(scheduler.assignNextGame(event.id, 1).success).toBe(false); // league allotment closed
+
+      finish(event, sf1, [11, 7]);
+      const after = finish(event, sf2, [6, 11]);
+      expect(after.newGames!.map(g => [g.knockoutStage, g.courtId, g.players.team1[0], g.players.team2[0]])).toEqual([
+        ['F', 1, P0.id, P2.id],
+        ['3P', 2, P3.id, P1.id],
+      ]);
+      finish(event, activeOn(event, 1)!, [11, 9]);
+      finish(event, activeOn(event, 2)!, [4, 11]);
+      expect(knockoutPlacements(event)).toEqual({ first: P0.id, second: P2.id, third: [P1.id] });
+      expect(buildEventStatus(event).knockout.complete).toBe(true);
+    });
+
+    it('runs an eliminator and says "players" when too few have played', async () => {
+      const { event, players } = await singlesLeague(3, 1);
+      const [P0, P1, P2] = players;
+      playedSingles(event, P0, P1, [11, 4]);
+      expect(scheduler.startKnockouts(event.id, 'ELIMINATOR', false).reason).toBe('Needs 3 ranked players — only 2 players have played');
+      playedSingles(event, P1, P2, [11, 6]);
+      scheduler.startKnockouts(event.id, 'ELIMINATOR', false);
+      const el = activeOn(event, 1)!;
+      expect(el.players).toEqual({ team1: [P1.id], team2: [P2.id] });
+      const after = finish(event, el, [11, 13]);
+      expect(after.newGames![0].players).toEqual({ team1: [P0.id], team2: [P2.id] });
+    });
+  });
+
+  it('is not offered for rotating doubles', async () => {
+    const event = await db.createEvent('Rotating', 3, 2, OWNER, 'ROTATING_DOUBLES');
+    event.start();
+    expect(buildEventStatus(event).knockout).toBeUndefined();
+    expect(scheduler.startKnockouts(event.id, 'FINAL', false).success).toBe(false);
+  });
+
   it('persists the knockout state and stages across a reload', async () => {
     const { event } = await rankedLeague(2);
     scheduler.startKnockouts(event.id, 'SEMIFINAL', true);

@@ -10,8 +10,10 @@ import {
   allotKnockoutOnCourt,
   allotReadyKnockouts,
   dependentStages,
+  knockoutEntryNoun,
   leagueStandings,
   sideTeamId,
+  supportsKnockouts,
 } from './KnockoutService';
 
 export interface ScheduleResult {
@@ -1161,7 +1163,7 @@ export class SchedulingService {
     const fail = (reason: string): KnockoutResult => ({ success: false, reason, newGames: [], removedGames: [] });
     const event = this.db.getEvent(eventId);
     if (!event) return fail('Event not found');
-    if (!event.isFixedPartnerDoubles()) return fail('Knockouts are only available for fixed partner doubles');
+    if (!supportsKnockouts(event)) return fail('Knockouts are only available for fixed partner doubles and singles');
     if (!event.isStarted()) return fail('Event has not started yet');
     if (event.isEnded()) return fail('Event has been ended');
     if (event.knockout) return fail('Knockouts have already started');
@@ -1174,7 +1176,8 @@ export class SchedulingService {
     const standings = leagueStandings(event);
     const needed = KNOCKOUT_TEAMS[format];
     if (standings.length < needed) {
-      return fail(`Needs ${needed} ranked teams — only ${standings.length} ${standings.length === 1 ? 'team has' : 'teams have'} played`);
+      const have = standings.length;
+      return fail(`Needs ${needed} ranked ${knockoutEntryNoun(event, needed)} — only ${have} ${knockoutEntryNoun(event, have)} ${have === 1 ? 'has' : 'have'} played`);
     }
 
     const removedGames = event.games.filter(g => !g.completed);

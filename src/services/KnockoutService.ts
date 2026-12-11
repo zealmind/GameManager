@@ -2,7 +2,7 @@ import type { Event, KnockoutFormat } from '../models/Event';
 import { createGame, type Game, type KnockoutStage } from '../models/Game';
 
 /**
- * Knockouts for fixed partner doubles.
+ * Knockouts for fixed partner doubles and singles round robin.
  *
  * The bracket is not stored match by match: the event keeps only the chosen format and
  * the seeds, and every knockout game carries its stage. Who plays whom is worked out
@@ -42,21 +42,43 @@ export interface KnockoutMatch {
   loser?: string;
 }
 
-/** A team's id from the player ids on one side of a game. */
+/**
+ * Knockouts run for formats with fixed sides: fixed partner doubles (a side is a team)
+ * and singles round robin (a side is one player). "Team" below means either.
+ */
+export function supportsKnockouts(event: Event): boolean {
+  return event.isFixedPartnerDoubles() || event.isSinglesRoundRobin();
+}
+
+/** What one knockout side is called in messages. */
+export function knockoutEntryNoun(event: Event, count: number): string {
+  const singular = event.isSinglesRoundRobin() ? 'player' : 'team';
+  return count === 1 ? singular : `${singular}s`;
+}
+
+/** A side's id: the team key for a pair, the player id in singles. */
 export function sideTeamId(side: string[]): string {
   const [a, b] = side;
+  if (b === undefined) return a;
   return a < b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+/** Knockout sides of the event (teams, or players in singles), retired ones left out, in registration order. */
+function knockoutEntries(event: Event): string[] {
+  if (event.isSinglesRoundRobin()) {
+    return Array.from(event.registrations.values()).filter(r => r.status !== 'RETIRED').map(r => r.playerId);
+  }
+  return event.getTeams().filter(t => t.status !== 'RETIRED').map(t => t.id);
 }
 
 /**
  * League standings from qualification games only (knockout games are left out).
- * Order: wins, then point difference, then points scored; ties keep team order.
- * Matches the in-event leaderboard. Retired teams are left out.
+ * Order: wins, then point difference, then points scored; ties keep registration order.
+ * Matches the in-event leaderboard. Retired teams/players are left out.
  */
 export function leagueStandings(event: Event): LeagueStanding[] {
-  const teams = event.getTeams().filter(t => t.status !== 'RETIRED');
   const stats = new Map<string, LeagueStanding>(
-    teams.map(t => [t.id, { teamId: t.id, played: 0, wins: 0, losses: 0, scoreDiff: 0, pointsFor: 0 }]),
+    knockoutEntries(event).map(id => [id, { teamId: id, played: 0, wins: 0, losses: 0, scoreDiff: 0, pointsFor: 0 }]),
   );
   for (const g of event.gameHistory) {
     if (g.knockoutStage || !g.scores || g.scores.length < 2) continue;
@@ -190,6 +212,7 @@ function readyMatches(event: Event): KnockoutMatch[] {
 }
 
 function teamPlayers(event: Event, teamId: string): string[] {
+  if (event.isSinglesRoundRobin()) return [teamId];
   const team = event.getTeams().find(t => t.id === teamId);
   return team ? [...team.playerIds] : teamId.split('|');
 }
@@ -224,11 +247,11 @@ export function allotReadyKnockouts(event: Event): Game[] {
 }
 
 /**
- * Knockout snapshot for the client (fixed partner doubles only).
+ * Knockout snapshot for the client (fixed partner doubles and singles).
  * Before knockouts start it carries just the league ranking, used to preview who qualifies.
  */
 export function buildKnockoutSummary(event: Event): any {
-  if (!event.isFixedPartnerDoubles()) return undefined;
+  if (!supportsKnockouts(event)) return undefined;
   const ranked = leagueStandings(event).map(s => s.teamId);
   const ko = event.knockout;
   if (!ko) return { active: false, ranked };

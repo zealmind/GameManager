@@ -3066,8 +3066,8 @@ function renderEventDetail(eventId, status, fromShare = false, silent = false) {
     }
 
     if (status.isStarted && !status.isEnded && accessMode !== 'viewer') {
-        // Knockouts: fixed partner events, any time the organizer decides (once, before ending).
-        const goKnockouts = isFixedPartnerEvent(event) && status.knockout && !status.knockout.active
+        // Knockouts: fixed partner and singles events, any time the organizer decides (once, before ending).
+        const goKnockouts = supportsKnockouts(event) && status.knockout && !status.knockout.active
             ? '<button class="btn btn-primary" id="go-knockouts-btn">Go Knockouts</button>'
             : '';
         const endEvent = accessMode !== 'moderator'
@@ -4819,13 +4819,16 @@ function computeLeaderboardStats(status, completedGames) {
         return { stats, sorted, isTeam: true };
     }
 
+    // Singles can go to knockouts: the table is league games only, ranked the way the
+    // server seeds (wins, point difference, points scored). Rotating doubles is unchanged.
+    const singles = isSinglesEvent(status);
     const stats = {};
     for (const p of (status.players || [])) {
-        stats[p.id] = { wins: 0, scoreDiff: 0 };
+        stats[p.id] = { wins: 0, scoreDiff: 0, pointsFor: 0, played: 0 };
     }
 
     for (const g of (completedGames || [])) {
-        if (!g.scores || g.scores.length < 2) continue;
+        if (!g.scores || g.scores.length < 2 || g.knockoutStage) continue;
         const [score1, score2] = g.scores;
         const team1Won = score1 > score2;
         const team2Won = score2 > score1;
@@ -4834,24 +4837,34 @@ function computeLeaderboardStats(status, completedGames) {
             if (stats[pid]) {
                 if (team1Won) stats[pid].wins++;
                 stats[pid].scoreDiff += (score1 - score2);
+                stats[pid].pointsFor += score1;
+                stats[pid].played++;
             }
         }
         for (const pid of g.players.team2) {
             if (stats[pid]) {
                 if (team2Won) stats[pid].wins++;
                 stats[pid].scoreDiff += (score2 - score1);
+                stats[pid].pointsFor += score2;
+                stats[pid].played++;
             }
         }
     }
+    if (!singles) {
+        for (const p of (status.players || [])) delete stats[p.id].played;
+    }
 
-    const sorted = [...(status.players || [])].filter(p => p.gamesPlayed > 0).sort((a, b) => {
-        const wa = stats[a.id]?.wins || 0;
-        const wb = stats[b.id]?.wins || 0;
-        if (wb !== wa) return wb - wa;
-        const da = stats[a.id]?.scoreDiff || 0;
-        const db = stats[b.id]?.scoreDiff || 0;
-        return db - da;
-    });
+    const sorted = [...(status.players || [])]
+        .filter(p => singles ? stats[p.id].played > 0 : p.gamesPlayed > 0)
+        .sort((a, b) => {
+            const wa = stats[a.id]?.wins || 0;
+            const wb = stats[b.id]?.wins || 0;
+            if (wb !== wa) return wb - wa;
+            const da = stats[a.id]?.scoreDiff || 0;
+            const db = stats[b.id]?.scoreDiff || 0;
+            if (db !== da || !singles) return db - da;
+            return (stats[b.id]?.pointsFor || 0) - (stats[a.id]?.pointsFor || 0);
+        });
 
     return { stats, sorted, isTeam: false };
 }
@@ -4979,7 +4992,7 @@ function renderLeaderboardRow(entry, idx, stats, nickNameMap, playerStatusMap, s
         : getPlayerDisplayName(entry, nickNameMap, true, playerStatusMap);
     const meta = isTeam
         ? `Games: ${s.played ?? entry.gamesPlayed ?? 0}`
-        : `Games: ${entry.gamesPlayed} | ${getRelatedPlayersLabel(status)}: ${(entry.partnerIds || []).map(pid => getPlayerNickName(pid, nickNameMap)).filter(n => n).join(', ') || 'None'}`;
+        : `Games: ${s.played ?? entry.gamesPlayed} | ${getRelatedPlayersLabel(status)}: ${(entry.partnerIds || []).map(pid => getPlayerNickName(pid, nickNameMap)).filter(n => n).join(', ') || 'None'}`;
     return `
         <div class="leaderboard-row">
             ${getLeaderboardRankBadge(idx)}
@@ -5004,17 +5017,32 @@ const KNOCKOUT_STAGE_LABELS = {
 };
 
 const KNOCKOUT_OPTIONS = [
-    { format: 'FINAL', title: 'Finals', teams: 2, desc: 'The top 2 teams play the final.' },
-    { format: 'SEMIFINAL', title: 'Semi-finals', teams: 4, desc: 'The top 4 play semi-finals (1st v 4th, 2nd v 3rd). The winners play the final.' },
-    { format: 'ELIMINATOR', title: 'Eliminator', teams: 3, desc: '2nd and 3rd play the eliminator. The winner plays 1st in the final.' },
+    { format: 'FINAL', title: 'Finals', teams: 2, desc: noun => `The top 2 ${noun} play the final.` },
+    { format: 'SEMIFINAL', title: 'Semi-finals', teams: 4, desc: () => 'The top 4 play semi-finals (1st v 4th, 2nd v 3rd). The winners play the final.' },
+    { format: 'ELIMINATOR', title: 'Eliminator', teams: 3, desc: () => '2nd and 3rd play the eliminator. The winner plays 1st in the final.' },
 ];
+
+/** Knockouts run for fixed partner doubles (teams) and singles (players). */
+function supportsKnockouts(eventOrStatus) {
+    return isFixedPartnerEvent(eventOrStatus) || isSinglesEvent(eventOrStatus);
+}
+
+function knockoutNoun(status, count = 2) {
+    const singular = isSinglesEvent(status) ? 'player' : 'team';
+    return count === 1 ? singular : `${singular}s`;
+}
 
 function isKnockoutActive(status) {
     return !!status?.knockout?.active;
 }
 
+/** Name of a knockout side: a team in fixed partner doubles, a player in singles. */
 function knockoutTeamName(status, teamId, nickMap) {
     if (!teamId) return '';
+    if (isSinglesEvent(status)) {
+        const player = (status.players || []).find(p => p.id === teamId);
+        return player ? getPlayerLabel(player, nickMap, true) : teamId.slice(0, 8);
+    }
     const team = getEventTeams(status).find(t => t.id === teamId);
     return team ? formatTeamNames(team, status, nickMap, true) : teamId.slice(0, 8);
 }
@@ -5131,10 +5159,10 @@ function openKnockoutModal(eventId, status) {
                     <input type="radio" name="ko-format" value="${o.format}" ${enough ? '' : 'disabled'}>
                     <div class="ko-option-body">
                         <div class="ko-option-title">${o.title}</div>
-                        <div class="text-muted">${o.desc}</div>
+                        <div class="text-muted">${o.desc(knockoutNoun(status))}</div>
                         ${enough
                             ? `<ul class="ko-preview">${preview(o.format)}</ul>`
-                            : `<div class="text-muted">Needs ${o.teams} ranked teams (${ranked.length} so far).</div>`}
+                            : `<div class="text-muted">Needs ${o.teams} ranked ${knockoutNoun(status)} (${ranked.length} so far).</div>`}
                     </div>
                 </label>
                 ${o.format === 'SEMIFINAL' && enough ? `
@@ -5153,7 +5181,7 @@ function openKnockoutModal(eventId, status) {
                 <button class="modal-close">&times;</button>
             </div>
             <div class="ko-modal-body">
-                <div class="text-muted">Teams are seeded by the current league standings. League games stop once knockouts start.</div>
+                <div class="text-muted">${isSinglesEvent(status) ? 'Players' : 'Teams'} are seeded by the current league standings. League games stop once knockouts start.</div>
                 ${optionsHtml}
                 ${inPlay.length
                     ? `<div class="manual-allot-error">Finish the game${inPlay.length > 1 ? 's' : ''} in progress on court ${inPlay.join(', ')} first.</div>`

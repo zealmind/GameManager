@@ -47,7 +47,8 @@ export interface LeaderboardReview {
 export type LeaderboardStatus = 'NOT_ENDED' | 'PENDING' | 'APPROVED' | 'REJECTED';
 
 /**
- * Knockouts after the qualification (league) games, fixed partner doubles only.
+ * Knockouts after the qualification (league) games: fixed partner doubles (a side is a team)
+ * and singles round robin (a side is a player).
  *  - FINAL:      seed 1 v seed 2.
  *  - SEMIFINAL:  1 v 4 and 2 v 3; winners play the final, losers optionally play for 3rd place.
  *  - ELIMINATOR: 2 v 3; the winner plays seed 1 in the final.
@@ -58,7 +59,7 @@ export interface KnockoutState {
   format: KnockoutFormat;
   /** Semi-finals only: the semi-final losers play for 3rd place. */
   thirdPlace: boolean;
-  /** Qualified team ids, best league rank first. */
+  /** Qualified team ids (player ids in singles), best league rank first. */
   seeds: string[];
   startedAt: string; // ISO timestamp
 }
@@ -96,7 +97,7 @@ export class Event {
   sharedAccess: Array<{ token: string; permission: 'viewer' | 'moderator'; invitedBy: string; createdAt: string }>;
   /** King of the Courts ladder state (only for KING_OF_COURTS events). */
   koc?: KocState;
-  /** Knockout stage (fixed partner doubles), set once the organizer moves on from the league. */
+  /** Knockout stage (fixed partner doubles / singles), set once the organizer moves on from the league. */
   knockout?: KnockoutState;
 
   constructor(name: string, totalGamesToPlay: number, numCourts: number, format: EventFormat = 'ROTATING_DOUBLES') {

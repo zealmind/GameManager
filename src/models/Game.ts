@@ -28,7 +28,7 @@ export interface Game {
   awaySides?: GameSide[];
   /** Fixed partner doubles: the side(s) that forfeited. The game counts as played for both teams. */
   forfeit?: GameSide | 'both';
-  /** Fixed partner doubles: knockout match this game belongs to (absent for league games). */
+  /** Fixed partner doubles / singles: knockout match this game belongs to (absent for league games). */
   knockoutStage?: KnockoutStage;
 }
 
