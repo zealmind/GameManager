@@ -21,7 +21,20 @@ export interface Game {
   roundNumber?: number;
   /** King of the Courts: winning side (no scores are kept). */
   winnerTeam?: 1 | 2;
+  /**
+   * Fixed partner doubles: sides whose team was away when the game was allotted
+   * (pulled in because they were needed). Cancelling the allotment sends them back to AWAY.
+   */
+  awaySides?: GameSide[];
+  /** Fixed partner doubles: the side(s) that forfeited. The game counts as played for both teams. */
+  forfeit?: GameSide | 'both';
 }
+
+export type GameSide = 'team1' | 'team2';
+
+/** Forfeit scoring: the team that turned up gets 11, an absent team gets 5. */
+export const FORFEIT_WINNER_POINTS = 11;
+export const FORFEIT_LOSER_POINTS = 5;
 
 export function createGame(
   eventId: string,

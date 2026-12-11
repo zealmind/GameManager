@@ -133,6 +133,7 @@ export class Database {
       'ALTER TABLE events ADD COLUMN koc_state TEXT',
       'ALTER TABLE games ADD COLUMN round_number INTEGER',
       'ALTER TABLE games ADD COLUMN winner_team INTEGER',
+      'ALTER TABLE games ADD COLUMN forfeit TEXT',
     ];
     for (const sql of stmts) {
       try {
@@ -391,8 +392,8 @@ export class Database {
     return {
       sql: `INSERT INTO games (
               id, eventId, gameNumber, courtId, players, scores, createdAt,
-              completed, started, startedAt, completedAt, in_history, round_number, winner_team
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              completed, started, startedAt, completedAt, in_history, round_number, winner_team, forfeit
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               eventId = excluded.eventId,
               gameNumber = excluded.gameNumber,
@@ -406,7 +407,8 @@ export class Database {
               completedAt = excluded.completedAt,
               in_history = excluded.in_history,
               round_number = excluded.round_number,
-              winner_team = excluded.winner_team`,
+              winner_team = excluded.winner_team,
+              forfeit = excluded.forfeit`,
       args: [
         g.id,
         g.eventId,
@@ -415,6 +417,7 @@ export class Database {
         JSON.stringify({
           ...g.players,
           ...(g.allotmentWarning ? { allotmentWarning: g.allotmentWarning } : {}),
+          ...(g.awaySides?.length ? { awaySides: g.awaySides } : {}),
         }),
         g.scores != null ? JSON.stringify(g.scores) : null,
         g.createdAt instanceof Date ? g.createdAt.toISOString() : g.createdAt,
@@ -425,6 +428,7 @@ export class Database {
         inHistory ? 1 : 0,
         g.roundNumber ?? null,
         g.winnerTeam ?? null,
+        g.forfeit ?? null,
       ],
     };
   }
@@ -645,7 +649,7 @@ export class Database {
       );
       const gameRows = await this.client.execute(
         `SELECT id, eventId, gameNumber, courtId, players, scores, createdAt,
-                completed, started, startedAt, completedAt, in_history, round_number, winner_team FROM games`
+                completed, started, startedAt, completedAt, in_history, round_number, winner_team, forfeit FROM games`
       );
       const shareRows = await this.client.execute(
         'SELECT token, event_id, permission, invited_by, created_at FROM shared_access'
@@ -683,6 +687,12 @@ export class Database {
           team1: playersRaw?.team1 || [],
           team2: playersRaw?.team2 || [],
         };
+        const awaySides = Array.isArray(playersRaw?.awaySides)
+          ? playersRaw.awaySides.filter((s: any) => s === 'team1' || s === 'team2')
+          : [];
+        const forfeit = row.forfeit === 'team1' || row.forfeit === 'team2' || row.forfeit === 'both'
+          ? row.forfeit
+          : undefined;
         const scores = row.scores == null
           ? undefined
           : (typeof row.scores === 'string' ? JSON.parse(row.scores) : row.scores);
@@ -703,6 +713,8 @@ export class Database {
           ...(row.winner_team === 1 || row.winner_team === 2 || row.winner_team === '1' || row.winner_team === '2'
             ? { winnerTeam: Number(row.winner_team) as 1 | 2 }
             : {}),
+          ...(awaySides.length ? { awaySides } : {}),
+          ...(forfeit ? { forfeit } : {}),
         };
         const bucket = gamesByEvent.get(game.eventId) || { active: [], history: [] };
         if (row.in_history) bucket.history.push(game);

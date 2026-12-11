@@ -12,6 +12,7 @@ import type { Player } from '../models/Player';
  *   selected window (year / quarter / city / singles-vs-doubles). Doubles uses the
  *   team's average rating; both partners gain or lose the same amount.
  * - King of the Courts games count via their recorded winner (no points).
+ * - Forfeits (fixed partner doubles no-shows) are left out: nothing was played.
  * - Only ended events approved by a super user count (see Event.leaderboardReview).
  */
 
@@ -114,6 +115,8 @@ function collectResultGames(events: Event[]): Array<ResultGame & { event: Event 
     if (leaderboardStatus(event) !== 'APPROVED') continue;
     for (const game of event.gameHistory || []) {
       if (!game.completed) continue;
+      // A forfeit was never played: it counts in the event standings, not in ratings.
+      if (game.forfeit) continue;
       const winner = gameWinner(game);
       if (!winner) continue;
       const team1 = game.players?.team1 || [];

@@ -163,7 +163,8 @@ router.post('/:eventId/courts/:courtId/allot-manual', withEventAccess as any, lo
     const team1Clean = team1.filter(Boolean);
     const team2Clean = team2.filter(Boolean);
 
-    if (team1Clean.length + team2Clean.length < 4) {
+    // Fixed partner doubles always goes through the scheduler (team checks + rematch look-ahead warnings).
+    if (team1Clean.length + team2Clean.length < 4 || event.isFixedPartnerDoubles()) {
       const result = schedulingService.completePartialGame(req.params.eventId as string, courtId, team1Clean, team2Clean);
       if (!result.success || !result.game) {
         return res.status(409).json({
@@ -250,12 +251,15 @@ router.post('/:eventId/games/:gameId/start', withEventAccess as any, loadEvent a
     if (!isOwnerOrModerator(event, req)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
+    const hadAwaySides = !!event.games.find((g: Game) => g.id === req.params.gameId)?.awaySides?.length;
     const result = schedulingService.startGame(req.params.eventId as string, req.params.gameId as string);
     if (!result.success) {
       return res.status(400).json({ error: result.reason });
     }
-    // Only the one game row changed — skip full persistEvent
-    await db.persistGameState(result.game!, false);
+    // Only the one game row changed — skip full persistEvent.
+    // Starting clears the away flags (kept in the players JSON), so rewrite the whole row then.
+    if (hadAwaySides) await db.persistNewGame(result.game!, false);
+    else await db.persistGameState(result.game!, false);
     res.json(withEventStatus(req, result.game));
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
@@ -283,6 +287,49 @@ router.post('/:eventId/games/:gameId/end', withEventAccess as any, loadEvent as 
     const playerIds = [...game.players.team1, ...game.players.team2];
     await Promise.all([
       db.persistGameState(game, true),
+      db.persistRegistrations(req.params.eventId as string, playerIds),
+    ]);
+    res.json(withEventStatus(req, game));
+  } catch (err) {
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// POST /events/:eventId/games/:gameId/available  body: { side: 'team1' | 'team2' }
+// An away team pulled into an allotment has arrived.
+router.post('/:eventId/games/:gameId/available', withEventAccess as any, loadEvent as any, rejectKingOfCourts, async (req: any, res: any) => {
+  try {
+    const event = req.event;
+    if (!isOwnerOrModerator(event, req)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const result = schedulingService.markSideAvailable(req.params.eventId as string, req.params.gameId as string, req.body?.side);
+    if (!result.success) {
+      return res.status(400).json({ error: result.reason });
+    }
+    await db.persistNewGame(result.game!, false);
+    res.json(withEventStatus(req, result.game));
+  } catch (err) {
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// POST /events/:eventId/games/:gameId/forfeit  body: { absent: 'team1' | 'team2' | 'both' }
+router.post('/:eventId/games/:gameId/forfeit', withEventAccess as any, loadEvent as any, rejectKingOfCourts, async (req: any, res: any) => {
+  try {
+    const event = req.event;
+    if (!isOwnerOrModerator(event, req)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const absent = req.body?.absent;
+    const result = schedulingService.forfeitGame(req.params.eventId as string, req.params.gameId as string, absent);
+    if (!result.success) {
+      return res.status(400).json({ error: result.reason });
+    }
+    const game = result.game!;
+    const playerIds = [...game.players.team1, ...game.players.team2];
+    await Promise.all([
+      db.persistNewGame(game, true),
       db.persistRegistrations(req.params.eventId as string, playerIds),
     ]);
     res.json(withEventStatus(req, game));
@@ -328,6 +375,7 @@ router.post('/:eventId/games/:gameId/score', withEventAccess as any, loadEvent a
     // Completed game: update history (and any leftover active copy)
     const completedGame = historyGame || (activeGame?.completed ? activeGame : null);
     if (!completedGame) return res.status(404).json({ error: 'Game not found' });
+    if (completedGame.forfeit) return res.status(400).json({ error: 'A forfeit result cannot be edited' });
 
     completedGame.scores = scores;
     if (historyGame) historyGame.scores = scores;

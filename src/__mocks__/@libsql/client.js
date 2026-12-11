@@ -223,6 +223,7 @@ class MockClient {
         in_history: args[11],
         round_number: args[12] ?? null,
         winner_team: args[13] ?? null,
+        forfeit: args[14] ?? null,
       };
       const idx = this.data.games.findIndex(i => i.id === row.id);
       if (idx >= 0) this.data.games[idx] = row;

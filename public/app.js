@@ -3855,13 +3855,27 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
             const g = court.game;
             const team1Players = g.team1.map(p => getGamePlayerDisplayName(p.id, status, nickMap));
             const team2Players = g.team2.map(p => getGamePlayerDisplayName(p.id, status, nickMap));
+            const awaySides = g.awaySides || [];
+            const awayRows = awaySides.map(side => `
+                <div class="court-allot-warning court-away-row">
+                    <span><strong>${escapeHtml(courtGameTeamName(g, side, status, nickMap))}</strong> is away — needed now to avoid a rematch</span>
+                    <button class="btn btn-success btn-sm mark-available-btn" data-game-id="${g.id}" data-court-id="${court.courtId}" data-side="${side}">Mark Available</button>
+                </div>
+            `).join('');
+            const forfeitLabel = awaySides.length === 2
+                ? 'Forfeit (both away)'
+                : awaySides.length === 1
+                    ? `Forfeit — ${escapeHtml(courtGameTeamName(g, awaySides[0] === 'team1' ? 'team2' : 'team1', status, nickMap))} win 11–5`
+                    : '';
             courtsHtml += `
                 <div class="game-card court-game-card" data-game-id="${g.id}">
                     ${allotmentWarning ? `<div class="court-allot-warning">${escapeHtml(allotmentWarning)}</div>` : ''}
+                    ${awayRows}
                     ${renderCourtMatchSurface(team1Players, team2Players, { sideLabels: courtSideLabels })}
                     <div class="court-footer">
                         <button class="btn btn-success btn-sm start-game-btn" data-game-id="${g.id}">Start Game</button>
                         <button class="btn btn-secondary btn-sm cancel-allot-btn" data-court-id="${court.courtId}">Cancel Allotment</button>
+                        ${awaySides.length ? `<button class="btn btn-warning btn-sm forfeit-game-btn" data-game-id="${g.id}" data-court-id="${court.courtId}" data-absent="${awaySides.length === 2 ? 'both' : awaySides[0]}">${forfeitLabel}</button>` : ''}
                     </div>
                 </div>
             `;
@@ -4062,9 +4076,9 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
                             const onTeam1 = fixed
                                 ? teamKeyFromPlayerIds(g.players.team1 || []) === currentCompletedGamesFilter
                                 : (g.players.team1 || []).includes(currentCompletedGamesFilter);
-                            const decided = kocMode ? !!g.winnerTeam : score1 !== score2;
+                            const decided = kocMode ? !!g.winnerTeam : (score1 !== score2 || g.forfeit === 'both');
                             if (decided) {
-                                const won = kocMode
+                                const won = g.forfeit === 'both' ? false : kocMode
                                     ? (onTeam1 ? g.winnerTeam === 1 : g.winnerTeam === 2)
                                     : (onTeam1 ? score1 > score2 : score2 > score1);
                                 resultBadge = won
@@ -4090,10 +4104,14 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
                             <div class="game-score-side">
                                 <div class="game-score-row${isEditing ? ' hidden' : ''}" data-game-id="${g.id}">
                                     <div class="game-score-stack">
-                                        <span class="game-score">${g.scores?.[0] || 0}-${g.scores?.[1] || 0}</span>
+                                        ${g.forfeit === 'both'
+                                            ? '<span class="game-score">5-11 each</span>'
+                                            : `<span class="game-score">${g.scores?.[0] || 0}-${g.scores?.[1] || 0}</span>`}
                                         ${resultBadge}
                                     </div>
-                                    <button class="btn btn-secondary btn-sm edit-score-btn" data-game-id="${g.id}">Edit Score</button>
+                                    ${g.forfeit
+                                        ? `<span class="court-state-pill court-state-allotted" title="Recorded as a forfeit">${g.forfeit === 'both' ? 'Both absent' : 'Forfeit'}</span>`
+                                        : `<button class="btn btn-secondary btn-sm edit-score-btn" data-game-id="${g.id}">Edit Score</button>`}
                                 </div>
                                 <div class="game-score-edit${isEditing ? '' : ' hidden'}" data-game-id="${g.id}">
                                     <div class="score-editor-row">
@@ -4537,6 +4555,12 @@ function freeDraftCourt(draft, courtId, { endedScores = null } = {}) {
     }
 }
 
+/** Plain-text team name for one side of a court game ({ team1: [{id, name}], team2: [...] }). */
+function courtGameTeamName(courtGame, side, status, nickMap) {
+    const members = courtGame[side] || [];
+    return formatTeamNames({ playerIds: members.map(p => p.id), players: members }, status, nickMap, true);
+}
+
 const STATUS_TOAST_LABEL = { WAITING: 'ready', AWAY: 'on a break', RETIRED: 'retired' };
 
 function bindStatusActionButton(btn, eventId) {
@@ -4733,11 +4757,17 @@ function computeLeaderboardStats(status, completedGames) {
 
         for (const g of (completedGames || [])) {
             if (!g.scores || g.scores.length < 2) continue;
+            const t1 = teamKeyFromPlayerIds(g.players.team1 || []);
+            const t2 = teamKeyFromPlayerIds(g.players.team2 || []);
+            if (g.forfeit === 'both') {
+                // Both teams absent: both lose 5-11.
+                if (stats[t1]) stats[t1].scoreDiff -= 6;
+                if (stats[t2]) stats[t2].scoreDiff -= 6;
+                continue;
+            }
             const [score1, score2] = g.scores;
             const team1Won = score1 > score2;
             const team2Won = score2 > score1;
-            const t1 = teamKeyFromPlayerIds(g.players.team1 || []);
-            const t2 = teamKeyFromPlayerIds(g.players.team2 || []);
             if (stats[t1]) {
                 if (team1Won) stats[t1].wins++;
                 stats[t1].scoreDiff += (score1 - score2);
@@ -5069,7 +5099,9 @@ function buildGameStatsSheetRows(status, completedGames) {
         const team2 = (g.players?.team2 || []).map(id => resolvePlayerNamePlain(id, players)).join(', ');
         const score = koc
             ? (g.winnerTeam ? `Team ${g.winnerTeam} (round ${g.roundNumber || '?'})` : '')
-            : `${g.scores?.[0] || 0}-${g.scores?.[1] || 0}`;
+            : g.forfeit === 'both'
+                ? 'Forfeit — both absent (5-11 each)'
+                : `${g.scores?.[0] || 0}-${g.scores?.[1] || 0}${g.forfeit ? ' (forfeit)' : ''}`;
         const start = g.startedAt ? new Date(g.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
         const end = g.completedAt ? new Date(g.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
         const duration = (g.startedAt && g.completedAt)
@@ -5209,7 +5241,8 @@ function buildDuprSheetRows(event, status, completedGames) {
     const isSingles = isSinglesEvent(status);
     const matchType = isSingles ? 'S' : 'D';
 
-    const rows = (completedGames || []).map(g => {
+    // Forfeits were never played, so they are not reported to DUPR.
+    const rows = (completedGames || []).filter(g => !g.forfeit).map(g => {
         const team1 = g.players?.team1 || [];
         const team2 = g.players?.team2 || [];
         const a1 = resolve(team1[0]);
@@ -5419,7 +5452,11 @@ function bindEventDetailActions(eventId, event, status) {
                         }
                         deadlockCourtErrors.delete(courtId);
                         const warning = res.warning || res.allotmentWarning;
-                        if (warning) {
+                        if (res.awaySides && res.awaySides.length) {
+                            showToast(`Court ${courtId} allotted — ${res.awaySides.length === 2 ? 'both teams are' : 'a team is'} away but needed now`, { warning: true });
+                            if (warning) allotmentCourtWarnings.set(courtId, warning);
+                            else allotmentCourtWarnings.delete(courtId);
+                        } else if (warning) {
                             allotmentCourtWarnings.set(courtId, warning);
                             showToast(`Court ${courtId} allotted — ${warning}`, { warning: true });
                         } else {
@@ -5481,6 +5518,50 @@ function bindEventDetailActions(eventId, event, status) {
                     },
                     request: () => api(mutationUrl(`/events/${eventId}/games/${gameId}/start`), { method: 'POST' }),
                     onError: err => showToast(err.message),
+                });
+            });
+        });
+
+        container.querySelectorAll('.mark-available-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const { courtId, gameId, side } = btn.dataset;
+                showToast('Team marked available');
+                runEventMutation(eventId, {
+                    apply: draft => {
+                        const court = findDraftCourt(draft, courtId);
+                        if (court?.game?.id === gameId) {
+                            court.game.awaySides = (court.game.awaySides || []).filter(s => s !== side);
+                        }
+                    },
+                    request: () => api(mutationUrl(`/events/${eventId}/games/${gameId}/available`), {
+                        method: 'POST',
+                        body: JSON.stringify({ side })
+                    }),
+                    onError: err => showToast(`Court ${courtId}: ${err.message}`),
+                });
+            });
+        });
+
+        container.querySelectorAll('.forfeit-game-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const { courtId, gameId, absent } = btn.dataset;
+                const message = absent === 'both'
+                    ? 'Both teams are away. Record a forfeit? Both teams lose 5–11 and will not be paired again.'
+                    : 'Record a forfeit? The team that is here wins 11–5, the away team loses and they will not be paired again.';
+                if (!confirm(message)) return;
+                showToast(`Court ${courtId}: ${absent === 'both' ? 'Both teams forfeited' : 'Forfeit recorded'}`);
+                runEventMutation(eventId, {
+                    request: () => api(mutationUrl(`/events/${eventId}/games/${gameId}/forfeit`), {
+                        method: 'POST',
+                        body: JSON.stringify({ absent })
+                    }),
+                    onSuccess: () => {
+                        deadlockCourtErrors.delete(courtId);
+                        allotmentCourtWarnings.delete(courtId);
+                    },
+                    onError: err => showToast(`Court ${courtId}: ${err.message}`),
                 });
             });
         });

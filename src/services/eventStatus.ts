@@ -22,7 +22,8 @@ export function buildEventStatus(event: Event): any {
         team2: active.players.team2.map((id: string) => ({ id, name: playerName(id) })),
         started: active.started,
         scores: active.scores,
-        allotmentWarning: active.allotmentWarning || null
+        allotmentWarning: active.allotmentWarning || null,
+        awaySides: active.awaySides || [],
       } : null
     });
   }

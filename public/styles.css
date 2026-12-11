@@ -1110,6 +1110,18 @@ a.nav-btn {
     font-weight: 500;
 }
 
+/* Away team pulled into an allotment: name on the left, Mark Available on the right. */
+.court-away-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.court-away-row .btn {
+    flex-shrink: 0;
+}
+
 /* Pickleball court — softened sample colors */
 .court-match {
     position: relative;
