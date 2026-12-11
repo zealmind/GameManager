@@ -3,7 +3,7 @@ import { Event, teamKey, type EventTeam, type KnockoutFormat } from '../models/E
 import { Game, createGame, FORFEIT_LOSER_POINTS, FORFEIT_WINNER_POINTS, type GameSide } from '../models/Game';
 import { Player } from '../models/Player';
 import { isValidGameScore } from '../utils/scoreValidation';
-import { FixedPartnerForecast } from './FixedPartnerForecast';
+import { FixedPartnerForecast, eventSides, gameTeamId, matchupKey, type ForecastSide } from './FixedPartnerForecast';
 import {
   KNOCKOUT_FORMATS,
   KNOCKOUT_TEAMS,
@@ -78,6 +78,25 @@ export class SchedulingService {
     return reg.priority;
   }
 
+  /**
+   * Present sides that can be allotted now: waiting teams (fixed partner doubles) or
+   * waiting players (singles). Singles players resting after back-to-back games are left
+   * out unless includeResting.
+   */
+  private getAvailableSides(event: Event, opts: { includeResting?: boolean } = {}): ForecastSide[] {
+    if (event.isFixedPartnerDoubles()) return this.getAvailableFixedTeams(event);
+    const sides: ForecastSide[] = [];
+    for (const side of eventSides(event)) {
+      const reg = event.getRegistration(side.id);
+      if (!reg || reg.status !== 'WAITING') continue;
+      const priority = this.getPlayerPriority(side.id, event);
+      if (priority <= 0) continue;
+      if (!opts.includeResting && this.isSinglesResting(reg)) continue;
+      sides.push({ ...side, priority });
+    }
+    return sides.sort((s1, s2) => (s1.gamesPlayed - s2.gamesPlayed) || (s2.priority - s1.priority));
+  }
+
   private getAvailableFixedTeams(event: Event): EventTeam[] {
     const teams: EventTeam[] = [];
     for (const team of event.getTeams()) {
@@ -111,27 +130,37 @@ export class SchedulingService {
   }
 
   /**
-   * Fixed partner doubles allotment with look-ahead:
-   *  1. Pair waiting teams (plus absent teams that are needed now) so that every team
+   * Allotment with look-ahead for fixed sides (fixed partner doubles: teams; singles: players):
+   *  1. Pair waiting sides (plus absent sides that are needed now) so that every side
    *     can still finish with no rematch.
-   *  2. If only a team that is on court right now would do, wait for it.
-   *  3. Otherwise pull in an absent team that makes a no-rematch pairing possible.
-   *  4. As a last resort, use the best available pairing (with a rematch warning).
+   *  2. If only a side that is on court right now would do, wait for it.
+   *  3. Singles: a player resting after back-to-back games plays again rather than force a rematch.
+   *  4. Otherwise pull in an absent side that makes a no-rematch pairing possible.
+   *  5. As a last resort, use the best available pairing (with a rematch warning).
    */
-  private assignFixedGame(event: Event, eventId: string, courtId: number): ScheduleResult {
+  private assignSidesGame(event: Event, eventId: string, courtId: number): ScheduleResult {
+    const singles = event.isSinglesRoundRobin();
+    const noun = singles ? 'players' : 'teams';
     const forecast = new FixedPartnerForecast(event);
-    const waiting = this.getAvailableFixedTeams(event);
+    const waiting = this.getAvailableSides(event);
     const waitingIds = new Set(waiting.map(t => t.id));
     const needed = forecast.neededAbsentTeams().filter(t => !waitingIds.has(t.id));
     const pool = [...waiting, ...needed];
+    const noneWaiting: ScheduleResult = {
+      success: false,
+      reason: `No ${noun} available to play next game yet`,
+      blockingConstraints: [`Need at least 2 waiting ${noun}`],
+      shouldWait: true,
+    };
 
-    const pick = (teams: EventTeam[], mustInclude?: Set<string>) =>
-      this.findBestFixedMatchup(teams, event, forecast, { requireCompletable: true, mustInclude });
+    const pick = (sides: ForecastSide[], mustInclude?: Set<string>) =>
+      this.findBestSidesMatchup(sides, event, forecast, { requireCompletable: true, mustInclude });
 
     let best = pool.length >= 2 ? pick(pool) : null;
+    let note: string | undefined;
 
     if (!best) {
-      // A team on court now could make a clean pairing: better to wait a few minutes.
+      // A side on court now could make a clean pairing: better to wait a few minutes.
       const busy = [...forecast.teams.values()].filter(t => t.onCourt && t.remaining > 0).map(t => t.team);
       const helper = pool.some(t => busy.some(b => forecast.keepsCompletable(t.id, b.id)));
       if (helper) {
@@ -139,13 +168,30 @@ export class SchedulingService {
           ? {
               success: false,
               reason: 'Waiting for a game to finish — pairing now would cause a rematch',
-              blockingConstraints: ['No rematch-free pairing among waiting teams yet'],
+              blockingConstraints: [`No rematch-free pairing among waiting ${noun} yet`],
               shouldWait: true,
             }
-          : { success: false, reason: 'No teams available to play next game yet', blockingConstraints: ['Need at least 2 waiting teams'], shouldWait: true };
+          : noneWaiting;
       }
 
-      // Pull in other absent teams (late teams only after the grace period).
+      // Singles: the rest after back-to-back games gives way to avoiding a rematch, and
+      // to a stall (nobody else free and nothing on court to wait for).
+      const idle = !event.games.some(g => !g.completed);
+      if (singles && (pool.length >= 2 || idle)) {
+        const resting = this.getAvailableSides(event, { includeResting: true }).filter(s => !waitingIds.has(s.id));
+        if (resting.length && pool.length + resting.length >= 2) {
+          best = pick([...pool, ...resting], new Set(resting.map(s => s.id)));
+          if (best) {
+            note = pool.length >= 2
+              ? 'A player plays again without the usual rest — the only way to avoid a rematch'
+              : 'A player plays again without the usual rest — nobody else is free';
+          }
+        }
+      }
+    }
+
+    if (!best) {
+      // Pull in other absent sides (late ones only after the grace period).
       const graceOver = forecast.graceOver();
       const poolIds = new Set(pool.map(t => t.id));
       const extra = [...forecast.teams.values()]
@@ -158,117 +204,104 @@ export class SchedulingService {
     }
 
     if (!best) {
-      if (pool.length < 2) {
-        return { success: false, reason: 'No teams available to play next game yet', blockingConstraints: ['Need at least 2 waiting teams'], shouldWait: true };
-      }
-      best = this.findBestFixedMatchup(pool, event, forecast, { requireCompletable: false });
+      if (pool.length < 2) return noneWaiting;
+      best = this.findBestSidesMatchup(pool, event, forecast, { requireCompletable: false });
       if (!best) {
-        return { success: false, reason: 'Unable to pair waiting teams', blockingConstraints: ['Try releasing some teams from AWAY/RETIRED'], shouldWait: true };
+        return { success: false, reason: `Unable to pair waiting ${noun}`, blockingConstraints: [`Try releasing some ${noun} from AWAY/RETIRED`], shouldWait: true };
       }
     }
 
-    return this.commitFixedAssignment(event, eventId, courtId, best, forecast);
+    return this.commitSidesAssignment(event, eventId, courtId, best, forecast, note);
   }
 
-  private matchupKey(teamA: string[], teamB: string[]): string {
-    const k1 = teamKey(teamA[0], teamA[1]);
-    const k2 = teamKey(teamB[0], teamB[1]);
-    return k1 < k2 ? `${k1}::${k2}` : `${k2}::${k1}`;
-  }
-
-  private buildTeamRematchCounts(event: Event): Map<string, number> {
+  /** How many times each pair of sides has met (forfeits included). */
+  private buildSideRematchCounts(event: Event): Map<string, number> {
     const counts = new Map<string, number>();
     for (const game of event.gameHistory) {
-      if (game.players.team1.length !== 2 || game.players.team2.length !== 2) continue;
-      const key = this.matchupKey(game.players.team1, game.players.team2);
+      const a = gameTeamId(game.players.team1);
+      const b = gameTeamId(game.players.team2);
+      if (!a || !b) continue;
+      const key = matchupKey(a, b);
       counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    // Singles also keeps each player's past opponents on the registration; count those too.
+    if (event.isSinglesRoundRobin()) {
+      for (const reg of event.registrations.values()) {
+        for (const other of reg.partners || []) {
+          const key = matchupKey(reg.playerId, other);
+          if (!counts.has(key)) counts.set(key, 1);
+        }
+      }
     }
     return counts;
   }
 
   /**
-   * Best pairing among the given teams. With requireCompletable, only pairings that
-   * still let every team finish without a rematch are considered. mustInclude limits
-   * the search to pairings that use at least one of those teams.
+   * Best pairing among the given sides. With requireCompletable, only pairings that
+   * still let every side finish without a rematch are considered. mustInclude limits
+   * the search to pairings that use at least one of those sides.
+   * Candidates are ranked first and the (costlier) look-ahead runs only until one passes.
    */
-  private findBestFixedMatchup(
-    teams: EventTeam[],
+  private findBestSidesMatchup(
+    sides: ForecastSide[],
     event: Event,
     forecast: FixedPartnerForecast,
     opts: { requireCompletable: boolean; mustInclude?: Set<string> }
   ): FixedAssignment | null {
-    if (teams.length < 2) return null;
+    if (sides.length < 2) return null;
 
-    const rematches = this.buildTeamRematchCounts(event);
-    let best: FixedAssignment | null = null;
+    const rematches = this.buildSideRematchCounts(event);
+    const singles = event.isSinglesRoundRobin();
+    const candidates: Array<{ scored: FixedAssignment; ids: [string, string] }> = [];
 
-    for (let i = 0; i < teams.length; i++) {
-      for (let j = i + 1; j < teams.length; j++) {
-        const a = teams[i];
-        const b = teams[j];
+    for (let i = 0; i < sides.length; i++) {
+      for (let j = i + 1; j < sides.length; j++) {
+        const a = sides[i];
+        const b = sides[j];
         if (opts.mustInclude && !opts.mustInclude.has(a.id) && !opts.mustInclude.has(b.id)) continue;
-        const team1 = [...a.playerIds];
-        const team2 = [...b.playerIds];
-        const rematchCount = rematches.get(this.matchupKey(team1, team2)) || 0;
-        if (opts.requireCompletable && (rematchCount > 0 || !forecast.keepsCompletable(a.id, b.id))) continue;
+        const rematchCount = rematches.get(matchupKey(a.id, b.id)) || 0;
+        if (opts.requireCompletable && rematchCount > 0) continue;
         const awaySides: GameSide[] = [];
         if (forecast.isAbsent(a.id)) awaySides.push('team1');
         if (forecast.isAbsent(b.id)) awaySides.push('team2');
-        const scored: FixedAssignment = {
-          team1,
-          team2,
-          partnerRepeats: rematchCount > 0 ? 1 : 0,
-          matrixCost: rematchCount,
-          maxCoPlay: rematchCount,
-          zeroPairs: rematchCount === 0 ? 1 : 0,
-          prioritySum: a.priority + b.priority,
-          gamesPlayedSum: a.gamesPlayed + b.gamesPlayed,
-          awaySides,
-        };
-        if (!best || this.compareFixedAssignments(scored, best) < 0) {
-          best = scored;
-        }
+        candidates.push({
+          ids: [a.id, b.id],
+          scored: {
+            team1: [...a.playerIds],
+            team2: [...b.playerIds],
+            partnerRepeats: rematchCount > 0 ? 1 : 0,
+            matrixCost: rematchCount,
+            maxCoPlay: rematchCount,
+            zeroPairs: rematchCount === 0 ? 1 : 0,
+            prioritySum: a.priority + b.priority,
+            gamesPlayedSum: a.gamesPlayed + b.gamesPlayed,
+            awaySides,
+          },
+        });
       }
     }
 
-    return best;
+    candidates.sort((x, y) => this.compareSidesAssignments(x.scored, y.scored, singles));
+    for (const c of candidates) {
+      if (!opts.requireCompletable || forecast.keepsCompletable(c.ids[0], c.ids[1])) return c.scored;
+    }
+    return null;
   }
 
   /**
-   * Fewer rematches first; never two absent teams if avoidable; then a needed absent
-   * team before present ones (it has to play now); then the usual priority / fairness.
+   * Fewer rematches first; never two absent sides if avoidable; then a needed absent
+   * side before present ones (it has to play now); then the usual priority / fairness
+   * (singles puts fewer games played ahead of priority, as it always has).
    */
-  private compareFixedAssignments(a: FixedAssignment, b: FixedAssignment): number {
+  private compareSidesAssignments(a: FixedAssignment, b: FixedAssignment, singles: boolean): number {
     if (a.matrixCost !== b.matrixCost) return a.matrixCost - b.matrixCost;
     const bothAwayA = a.awaySides.length === 2 ? 1 : 0;
     const bothAwayB = b.awaySides.length === 2 ? 1 : 0;
     if (bothAwayA !== bothAwayB) return bothAwayA - bothAwayB;
     if (a.awaySides.length !== b.awaySides.length) return b.awaySides.length - a.awaySides.length;
+    if (singles && a.gamesPlayedSum !== b.gamesPlayedSum) return a.gamesPlayedSum - b.gamesPlayedSum;
     if (a.prioritySum !== b.prioritySum) return b.prioritySum - a.prioritySum;
     if (a.gamesPlayedSum !== b.gamesPlayedSum) return a.gamesPlayedSum - b.gamesPlayedSum;
-    return 0;
-  }
-
-  private buildFixedWarning(best: ScoredAssignment): string | undefined {
-    if (best.matrixCost <= 0) return undefined;
-    return `Best available matchup used — these teams have already faced each other ${best.matrixCost} time(s)`;
-  }
-
-  private buildSinglesWarning(best: ScoredAssignment): string | undefined {
-    if (best.partnerRepeats > 0) {
-      return 'Best available matchup used — repeat opponent (no unused opponents available)';
-    }
-    if (best.matrixCost > 0) {
-      return `Best available matchup used — these players have already faced each other ${best.matrixCost} time(s)`;
-    }
-    return undefined;
-  }
-
-  private compareSinglesAssignments(a: ScoredAssignment, b: ScoredAssignment): number {
-    if (a.partnerRepeats !== b.partnerRepeats) return a.partnerRepeats - b.partnerRepeats;
-    if (a.matrixCost !== b.matrixCost) return a.matrixCost - b.matrixCost;
-    if (a.gamesPlayedSum !== b.gamesPlayedSum) return a.gamesPlayedSum - b.gamesPlayedSum;
-    if (a.prioritySum !== b.prioritySum) return b.prioritySum - a.prioritySum;
     return 0;
   }
 
@@ -325,90 +358,64 @@ export class SchedulingService {
     event.getRegistration(eligible[0])!.priority = 7;
   }
 
-  /**
-   * Find the best 1v1 among waiting players. Minimize opponent repeats, then fairness.
-   */
-  private findBest1v1(available: Player[], event: Event): ScoredAssignment | null {
-    if (available.length < 2) return null;
-
-    const coPlay = this.buildCoPlayCounts(event);
-    const pool = available.slice(0, Math.min(available.length, 14));
-    let best: ScoredAssignment | null = null;
-
-    for (let i = 0; i < pool.length; i++) {
-      for (let j = i + 1; j < pool.length; j++) {
-        const p1 = pool[i].id;
-        const p2 = pool[j].id;
-        const opponentRepeat = this.hasPlayedTogether(p1, p2, event) ? 1 : 0;
-        const rematchCount = this.getCoPlay(coPlay, p1, p2);
-        const scored: ScoredAssignment = {
-          team1: [p1],
-          team2: [p2],
-          partnerRepeats: opponentRepeat,
-          matrixCost: rematchCount,
-          maxCoPlay: rematchCount,
-          zeroPairs: rematchCount === 0 ? 1 : 0,
-          prioritySum: this.getPlayerPriority(p1, event) + this.getPlayerPriority(p2, event),
-          gamesPlayedSum:
-            (event.getRegistration(p1)?.gamesPlayedCount ?? 0) +
-            (event.getRegistration(p2)?.gamesPlayedCount ?? 0),
-        };
-        if (!best || this.compareSinglesAssignments(scored, best) < 0) best = scored;
-      }
-    }
-
-    return best;
+  /** Organizer's own pick of two fixed sides: allotted as chosen, with rematch / look-ahead warnings. */
+  private commitManualSides(event: Event, eventId: string, courtId: number, team1: string[], team2: string[]): ScheduleResult {
+    const idA = gameTeamId(team1)!;
+    const idB = gameTeamId(team2)!;
+    const rematchCount = this.buildSideRematchCounts(event).get(matchupKey(idA, idB)) || 0;
+    const assignment: FixedAssignment = {
+      team1: [...team1],
+      team2: [...team2],
+      partnerRepeats: rematchCount > 0 ? 1 : 0,
+      matrixCost: rematchCount,
+      maxCoPlay: rematchCount,
+      zeroPairs: rematchCount === 0 ? 1 : 0,
+      prioritySum: 0,
+      gamesPlayedSum: 0,
+      awaySides: [],
+    };
+    return this.commitSidesAssignment(event, eventId, courtId, assignment, new FixedPartnerForecast(event));
   }
 
-  private commitSinglesAssignment(
-    event: Event,
-    eventId: string,
-    courtId: number,
-    assignment: ScoredAssignment
-  ): ScheduleResult {
-    const game = createGame(eventId, courtId, assignment.team1, assignment.team2);
-    const warning = this.buildSinglesWarning(assignment);
-    if (warning) game.allotmentWarning = warning;
-    const selectedIds = new Set([...assignment.team1, ...assignment.team2]);
-    for (const pid of selectedIds) {
-      event.updateRegistration(pid, { status: 'PLAYING' });
-    }
-    this.resetSinglesRestStreaks(event, selectedIds);
-    event.games.push(game);
-    return { success: true, game, warning };
-  }
-
-  private commitFixedAssignment(
+  /** Put a fixed-sides pairing (teams or singles players) on court. */
+  private commitSidesAssignment(
     event: Event,
     eventId: string,
     courtId: number,
     assignment: FixedAssignment,
-    forecast: FixedPartnerForecast
+    forecast: FixedPartnerForecast,
+    extraNote?: string
   ): ScheduleResult {
     const game = createGame(eventId, courtId, assignment.team1, assignment.team2);
+    const singles = event.isSinglesRoundRobin();
     const notes: string[] = [];
-    const rematchWarning = this.buildFixedWarning(assignment);
-    if (rematchWarning) {
-      notes.push(rematchWarning);
+    if (assignment.matrixCost > 0) {
+      notes.push(singles
+        ? `Best available matchup used — repeat opponent (these players have already faced each other ${assignment.matrixCost} time(s))`
+        : `Best available matchup used — these teams have already faced each other ${assignment.matrixCost} time(s)`);
     } else {
-      const idA = teamKey(assignment.team1[0], assignment.team1[1]);
-      const idB = teamKey(assignment.team2[0], assignment.team2[1]);
-      if (!forecast.keepsCompletable(idA, idB)) {
+      const idA = gameTeamId(assignment.team1);
+      const idB = gameTeamId(assignment.team2);
+      if (idA && idB && !forecast.keepsCompletable(idA, idB)) {
         notes.push('This pairing will force a rematch later in the event');
       }
     }
-    // Away teams are shown on the court card from game.awaySides (with Mark Available / Forfeit),
+    if (extraNote) notes.push(extraNote);
+    // Away sides are shown on the court card from game.awaySides (with Mark Available / Forfeit),
     // so they are not part of the warning text.
     if (assignment.awaySides.length) game.awaySides = [...assignment.awaySides];
     const warning = notes.length ? notes.join('. ') : undefined;
     if (warning) game.allotmentWarning = warning;
+    const selectedIds = new Set<string>();
     for (const pid of [...assignment.team1, ...assignment.team2]) {
+      selectedIds.add(pid);
       event.updateRegistration(pid, { status: 'PLAYING' });
       const mateId = event.getTeamMate(pid);
       if (mateId) {
         event.updateRegistration(mateId, { status: 'PLAYING' });
       }
     }
+    this.resetSinglesRestStreaks(event, selectedIds);
     event.games.push(game);
     return { success: true, game, warning };
   }
@@ -737,19 +744,9 @@ export class SchedulingService {
       }
     }
 
-    if (event.isFixedPartnerDoubles()) {
-      return this.assignFixedGame(event, eventId, courtId);
-    }
-
-    if (event.isSinglesRoundRobin()) {
-      if (available.length < 2) {
-        return { success: false, reason: 'No players available to play next game yet', blockingConstraints: ['Need at least 2 waiting players'], shouldWait: true };
-      }
-      const best = this.findBest1v1(available, event);
-      if (!best) {
-        return { success: false, reason: 'Unable to pair waiting players', blockingConstraints: ['Try releasing some players from AWAY/RETIRED'], shouldWait: true };
-      }
-      return this.commitSinglesAssignment(event, eventId, courtId, best);
+    // Fixed sides (teams, or players in singles): rematch look-ahead, late arrivals, forfeits.
+    if (event.isFixedPartnerDoubles() || event.isSinglesRoundRobin()) {
+      return this.assignSidesGame(event, eventId, courtId);
     }
 
     if (available.length < 3) {
@@ -819,40 +816,14 @@ export class SchedulingService {
         if (!event.isRegisteredPair(team1) || !event.isRegisteredPair(team2)) {
           return { success: false, reason: 'Each side must be a registered fixed partner team', blockingConstraints: ['Invalid team pairing'] };
         }
-        const rematchCount = this.buildTeamRematchCounts(event).get(this.matchupKey(team1, team2)) || 0;
-        const assignment: FixedAssignment = {
-          team1: [...team1],
-          team2: [...team2],
-          partnerRepeats: rematchCount > 0 ? 1 : 0,
-          matrixCost: rematchCount,
-          maxCoPlay: rematchCount,
-          zeroPairs: rematchCount === 0 ? 1 : 0,
-          prioritySum: 0,
-          gamesPlayedSum: 0,
-          awaySides: [],
-        };
-        return this.commitFixedAssignment(event, eventId, courtId, assignment, new FixedPartnerForecast(event));
+        return this.commitManualSides(event, eventId, courtId, team1, team2);
       }
       return { success: false, reason: 'Select two complete teams for manual allotment', blockingConstraints: ['Need 2 fixed teams (4 players)'], shouldWait: true };
     }
 
     if (event.isSinglesRoundRobin()) {
       if (team1.length === 1 && team2.length === 1) {
-        const coPlay = this.buildCoPlayCounts(event);
-        const [p1, p2] = [team1[0], team2[0]];
-        const opponentRepeat = this.hasPlayedTogether(p1, p2, event) ? 1 : 0;
-        const rematchCount = this.getCoPlay(coPlay, p1, p2);
-        const assignment: ScoredAssignment = {
-          team1: [...team1],
-          team2: [...team2],
-          partnerRepeats: opponentRepeat,
-          matrixCost: rematchCount,
-          maxCoPlay: rematchCount,
-          zeroPairs: rematchCount === 0 ? 1 : 0,
-          prioritySum: 0,
-          gamesPlayedSum: 0,
-        };
-        return this.commitSinglesAssignment(event, eventId, courtId, assignment);
+        return this.commitManualSides(event, eventId, courtId, team1, team2);
       }
       return { success: false, reason: 'Select one player per side for manual allotment', blockingConstraints: ['Need 2 players (1v1)'], shouldWait: true };
     }
@@ -917,30 +888,38 @@ export class SchedulingService {
   }
 
   /**
-   * Fixed partner doubles: record a forfeit for an allotted game whose team(s) are away.
-   *  - One side absent: the team that turned up wins 11-5.
-   *  - Both absent: both teams lose 5-11 (point difference −6 each).
-   * The game counts as played for both teams, so they never meet again.
-   * Absent teams stay AWAY; the team that turned up goes back to waiting.
+   * Fixed partner doubles and singles: record a forfeit for an allotted game whose
+   * team(s) / player(s) are away.
+   *  - One side absent: the side that turned up wins 11-5.
+   *  - Both absent: both sides lose 5-11 (point difference −6 each).
+   * The game counts as played for both sides, so they never meet again.
+   * Absent sides stay AWAY; the side that turned up goes back to waiting.
    */
   forfeitGame(eventId: string, gameId: string, absent: GameSide | 'both'): ScheduleResult {
     const event = this.db.getEvent(eventId);
     if (!event) return { success: false, reason: 'Event not found' };
-    if (!event.isFixedPartnerDoubles()) return { success: false, reason: 'Forfeits are only available for fixed partner doubles' };
+    const singles = event.isSinglesRoundRobin();
+    if (!event.isFixedPartnerDoubles() && !singles) {
+      return { success: false, reason: 'Forfeits are only available for fixed partner doubles and singles' };
+    }
+    const noun = singles ? 'player' : 'team';
     if (event.isComplete()) return { success: false, reason: 'Event has been ended' };
-    if (!['team1', 'team2', 'both'].includes(absent)) return { success: false, reason: 'Choose which team is absent' };
+    if (!['team1', 'team2', 'both'].includes(absent)) return { success: false, reason: `Choose which ${noun} is absent` };
     const game = event.games.find(g => g.id === gameId);
     if (!game) return { success: false, reason: 'Game not found' };
     if (game.completed) return { success: false, reason: 'Game already completed' };
     if (game.started) return { success: false, reason: 'Game has already started' };
-    if (!event.isRegisteredPair(game.players.team1) || !event.isRegisteredPair(game.players.team2)) {
-      return { success: false, reason: 'Each side must be a registered fixed partner team' };
+    const validSides = singles
+      ? game.players.team1.length === 1 && game.players.team2.length === 1
+      : event.isRegisteredPair(game.players.team1) && event.isRegisteredPair(game.players.team2);
+    if (!validSides) {
+      return { success: false, reason: singles ? 'Each side must be one player' : 'Each side must be a registered fixed partner team' };
     }
-    // Forfeit only applies to teams that were away when the game was allotted.
+    // Forfeit only applies to sides that were away when the game was allotted.
     const away = new Set(game.awaySides || []);
     const allowed = absent === 'both' ? away.size === 2 : away.has(absent);
     if (!allowed) {
-      return { success: false, reason: away.size ? 'Only a team marked away can forfeit' : 'Both teams are here — no forfeit needed' };
+      return { success: false, reason: away.size ? `Only a ${noun} marked away can forfeit` : `Both ${noun}s are here — no forfeit needed` };
     }
 
     const now = new Date();

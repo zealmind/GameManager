@@ -1,8 +1,10 @@
-import { teamKey, type Event, type EventTeam } from '../models/Event';
+import { teamKey, type Event } from '../models/Event';
 import type { Game, GameSide } from '../models/Game';
+import type { PlayerStatus } from '../models/EventPlayerRegistration';
 
 /**
- * Look-ahead for fixed partner doubles.
+ * Look-ahead for formats with fixed sides: fixed partner doubles (a side is a team)
+ * and singles round robin (a side is one player). "Team" below means either.
  *
  * The scheduler allots one court at a time. Without looking ahead it can leave the
  * last teams needing games only against opponents they already met (a forced
@@ -13,6 +15,33 @@ import type { Game, GameSide } from '../models/Game';
  *  - Which absent teams are needed now: late teams after the grace period once they
  *    fall behind the field, and any absent team that has run out of spare rounds.
  */
+
+/** One side of a game: a fixed team, or a player in singles. EventTeam fits this shape. */
+export interface ForecastSide {
+  /** Team key for a pair, player id in singles. */
+  id: string;
+  playerIds: string[];
+  gamesPlayed: number;
+  targetGames: number;
+  status: PlayerStatus;
+  priority: number;
+}
+
+/** The sides of an event that uses fixed sides (empty for other formats). */
+export function eventSides(event: Event): ForecastSide[] {
+  if (event.isFixedPartnerDoubles()) return event.getTeams();
+  if (event.isSinglesRoundRobin()) {
+    return Array.from(event.registrations.values()).map(r => ({
+      id: r.playerId,
+      playerIds: [r.playerId],
+      gamesPlayed: r.gamesPlayedCount,
+      targetGames: r.targetGames,
+      status: r.status,
+      priority: r.priority,
+    }));
+  }
+  return [];
+}
 
 /** Late teams are only pulled into allotments this long after the first game started. */
 export const LATE_GRACE_MS = 15 * 60 * 1000;
@@ -27,7 +56,7 @@ const SEARCH_BUDGET = 20000;
 const MAX_EXTRA_DEFICIT = 4;
 
 export interface ForecastTeam {
-  team: EventTeam;
+  team: ForecastSide;
   /** Games still to be allotted (target − played − on court now). */
   remaining: number;
   onCourt: boolean;
@@ -40,8 +69,11 @@ export function matchupKey(teamIdA: string, teamIdB: string): string {
   return teamIdA < teamIdB ? `${teamIdA}::${teamIdB}` : `${teamIdB}::${teamIdA}`;
 }
 
+/** Side id of a game side: the team key for a pair, the player id in singles. */
 export function gameTeamId(side: string[]): string | null {
-  return side.length === 2 ? teamKey(side[0], side[1]) : null;
+  if (side.length === 2) return teamKey(side[0], side[1]);
+  if (side.length === 1) return side[0];
+  return null;
 }
 
 function sideForfeited(game: Game, side: GameSide): boolean {
@@ -74,7 +106,14 @@ export class FixedPartnerForecast {
       if (t2 && !sideForfeited(g, 'team2')) arrived.add(t2);
     }
 
-    for (const team of event.getTeams()) {
+    // Singles also keeps each player's past opponents on the registration.
+    if (event.isSinglesRoundRobin()) {
+      for (const reg of event.registrations.values()) {
+        for (const other of reg.partners || []) this.played.add(matchupKey(reg.playerId, other));
+      }
+    }
+
+    for (const team of eventSides(event)) {
       if (team.status === 'RETIRED') continue;
       const isOnCourt = onCourt.has(team.id);
       const present = team.status === 'WAITING' || team.status === 'PLAYING';
@@ -123,7 +162,7 @@ export class FixedPartnerForecast {
    *    behind every team at the courts, so it gets at most one forfeit per lap;
    *  - any absent team with no spare rounds left (it must play in every remaining round).
    */
-  neededAbsentTeams(): EventTeam[] {
+  neededAbsentTeams(): ForecastSide[] {
     if (!this.firstGameStart()) return [];
     const graceOver = this.graceOver();
     const rounds = this.remainingRounds();
@@ -134,7 +173,7 @@ export class FixedPartnerForecast {
       fieldMin = Math.min(fieldMin, t.team.targetGames - t.remaining);
     }
 
-    const needed: EventTeam[] = [];
+    const needed: ForecastSide[] = [];
     for (const t of this.teams.values()) {
       if (t.remaining <= 0 || !this.isAbsent(t.team.id)) continue;
       const committed = t.team.targetGames - t.remaining;

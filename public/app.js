@@ -3881,7 +3881,7 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
             const forfeitLabel = awaySides.length === 2
                 ? 'Forfeit (both away)'
                 : awaySides.length === 1
-                    ? `Forfeit — ${escapeHtml(courtGameTeamName(g, awaySides[0] === 'team1' ? 'team2' : 'team1', status, nickMap))} win 11–5`
+                    ? `Forfeit — ${escapeHtml(courtGameTeamName(g, awaySides[0] === 'team1' ? 'team2' : 'team1', status, nickMap))} ${isSinglesEvent(status) ? 'wins' : 'win'} 11–5`
                     : '';
             courtsHtml += `
                 <div class="game-card court-game-card" data-game-id="${g.id}">
@@ -4829,6 +4829,16 @@ function computeLeaderboardStats(status, completedGames) {
 
     for (const g of (completedGames || [])) {
         if (!g.scores || g.scores.length < 2 || g.knockoutStage) continue;
+        if (g.forfeit === 'both') {
+            // Singles: both players absent, both lose 5-11.
+            for (const pid of [...(g.players.team1 || []), ...(g.players.team2 || [])]) {
+                if (!stats[pid]) continue;
+                stats[pid].scoreDiff -= 6;
+                stats[pid].pointsFor += 5;
+                stats[pid].played++;
+            }
+            continue;
+        }
         const [score1, score2] = g.scores;
         const team1Won = score1 > score2;
         const team2Won = score2 > score1;
@@ -5741,7 +5751,8 @@ function bindEventDetailActions(eventId, event, status) {
                         deadlockCourtErrors.delete(courtId);
                         const warning = res.warning || res.allotmentWarning;
                         if (res.awaySides && res.awaySides.length) {
-                            showToast(`Court ${courtId} allotted — ${res.awaySides.length === 2 ? 'both teams are' : 'a team is'} away but needed now`, { warning: true });
+                            const awayNoun = isSinglesEvent(status) ? 'player' : 'team';
+                            showToast(`Court ${courtId} allotted — ${res.awaySides.length === 2 ? `both ${awayNoun}s are` : `a ${awayNoun} is`} away but needed now`, { warning: true });
                             if (warning) allotmentCourtWarnings.set(courtId, warning);
                             else allotmentCourtWarnings.delete(courtId);
                         } else if (warning) {
@@ -5814,7 +5825,7 @@ function bindEventDetailActions(eventId, event, status) {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const { courtId, gameId, side } = btn.dataset;
-                showToast('Team marked available');
+                showToast(`${isSinglesEvent(status) ? 'Player' : 'Team'} marked available`);
                 runEventMutation(eventId, {
                     apply: draft => {
                         const court = findDraftCourt(draft, courtId);
@@ -5835,11 +5846,12 @@ function bindEventDetailActions(eventId, event, status) {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const { courtId, gameId, absent } = btn.dataset;
+                const noun = isSinglesEvent(status) ? 'player' : 'team';
                 const message = absent === 'both'
-                    ? 'Both teams are away. Record a forfeit? Both teams lose 5–11 and will not be paired again.'
-                    : 'Record a forfeit? The team that is here wins 11–5, the away team loses and they will not be paired again.';
+                    ? `Both ${noun}s are away. Record a forfeit? Both ${noun}s lose 5–11 and will not be paired again.`
+                    : `Record a forfeit? The ${noun} that is here wins 11–5, the away ${noun} loses and they will not be paired again.`;
                 if (!confirm(message)) return;
-                showToast(`Court ${courtId}: ${absent === 'both' ? 'Both teams forfeited' : 'Forfeit recorded'}`);
+                showToast(`Court ${courtId}: ${absent === 'both' ? `Both ${noun}s forfeited` : 'Forfeit recorded'}`);
                 runEventMutation(eventId, {
                     request: () => api(mutationUrl(`/events/${eventId}/games/${gameId}/forfeit`), {
                         method: 'POST',
