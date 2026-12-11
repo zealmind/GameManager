@@ -822,22 +822,67 @@
 
     // ---------- load & refresh ----------
 
+    // ---------- cold-start video (same clip as the home page welcome screen) ----------
+
+    const WELCOME_VIDEO_URL = 'https://6rp3am1f7fy2hpjl.public.blob.vercel-storage.com/Welcome.mp4';
+    let bootScreen = null;
+
+    /** Full-screen video while the server wakes up. Built on demand so warm loads never fetch the clip. */
+    function showBootScreen(message) {
+        if (bootScreen) {
+            bootScreen.querySelector('.su-boot-text').textContent = message;
+            return;
+        }
+        bootScreen = document.createElement('div');
+        bootScreen.className = 'su-boot';
+        bootScreen.setAttribute('role', 'status');
+        bootScreen.innerHTML = `<div class="su-boot-frame">
+                <video autoplay muted loop playsinline preload="auto"><source src="${WELCOME_VIDEO_URL}" type="video/mp4"></video>
+                <div class="su-boot-shade"></div>
+                <div class="su-boot-status">
+                    <div class="su-spinner su-boot-spinner" aria-hidden="true"></div>
+                    <p class="su-boot-text">${esc(message)}</p>
+                </div>
+            </div>`;
+        document.body.appendChild(bootScreen);
+        const video = bootScreen.querySelector('video');
+        video.muted = true;
+        video.play().catch(() => { /* autoplay blocked: the poster-less frame stays dark, status still shows */ });
+        requestAnimationFrame(() => bootScreen && bootScreen.classList.add('is-active'));
+    }
+
+    function hideBootScreen() {
+        if (!bootScreen) return;
+        const el = bootScreen;
+        bootScreen = null;
+        el.classList.remove('is-active');
+        setTimeout(() => { el.querySelector('video')?.pause(); el.remove(); }, 500);
+    }
+
     async function initialLoad() {
         if (!token) return renderFatal('Link incomplete', 'This signup link is missing its code. Ask the organiser to share it again.');
         const text = document.getElementById('su-loading-text');
-        // The server may need to wake up (cold start), so allow a few long attempts.
-        for (let attempt = 1; attempt <= 4; attempt++) {
-            try {
-                state = await api('', { timeoutMs: 30000 });
-                editingId = null;
-                render();
-                return;
-            } catch (err) {
-                if (err.status === 404) return renderFatal('Signup link not found', err.message);
-                if (attempt === 4) return renderFatal('Could not load', 'The server is not responding. Please try again in a minute.');
-                if (text) text.textContent = 'Waking up the server…';
-                await new Promise(r => setTimeout(r, 2000));
+        // A warm server answers quickly; only show the video if we are still waiting.
+        const bootTimer = setTimeout(() => showBootScreen('Waking up the server…'), 1500);
+        try {
+            // The server may need to wake up (cold start), so allow a few long attempts.
+            for (let attempt = 1; attempt <= 4; attempt++) {
+                try {
+                    state = await api('', { timeoutMs: 30000 });
+                    editingId = null;
+                    render();
+                    return;
+                } catch (err) {
+                    if (err.status === 404) return renderFatal('Signup link not found', err.message);
+                    if (attempt === 4) return renderFatal('Could not load', 'The server is not responding. Please try again in a minute.');
+                    if (text) text.textContent = 'Waking up the server…';
+                    showBootScreen(`Waking up the server… (try ${attempt + 1} of 4)`);
+                    await new Promise(r => setTimeout(r, 2000));
+                }
             }
+        } finally {
+            clearTimeout(bootTimer);
+            hideBootScreen();
         }
     }
 
