@@ -284,12 +284,18 @@ router.post('/:eventId/games/:gameId/end', withEventAccess as any, loadEvent as 
     // Game row changed + player registrations changed (status PLAYING→WAITING, gamesPlayedCount++)
     // Targeted writes instead of full persistEvent
     const game = result.game!;
-    const playerIds = [...game.players.team1, ...game.players.team2];
+    const newGames = result.newGames || [];
+    const playerIds = [game, ...newGames].flatMap(g => [...g.players.team1, ...g.players.team2]);
     await Promise.all([
       db.persistGameState(game, true),
-      db.persistRegistrations(req.params.eventId as string, playerIds),
+      // Knockouts: the next match was allotted automatically.
+      ...newGames.map(g => db.persistNewGame(g, false)),
+      db.persistRegistrations(req.params.eventId as string, [...new Set(playerIds)]),
     ]);
-    res.json(withEventStatus(req, game));
+    res.json(withEventStatus(req, {
+      ...game,
+      ...(newGames.length ? { newGames: newGames.map(g => ({ id: g.id, courtId: g.courtId, knockoutStage: g.knockoutStage })) } : {}),
+    }));
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -377,6 +383,18 @@ router.post('/:eventId/games/:gameId/score', withEventAccess as any, loadEvent a
     if (!completedGame) return res.status(404).json({ error: 'Game not found' });
     if (completedGame.forfeit) return res.status(400).json({ error: 'A forfeit result cannot be edited' });
 
+    // Knockout result: needs a winner, and a changed winner moves on to the next match.
+    if (completedGame.knockoutStage) {
+      const result = schedulingService.editKnockoutScore(req.params.eventId as string, completedGame, scores);
+      if (!result.success) return res.status(400).json({ error: result.reason });
+      if (result.newGames?.length || result.removedGames?.length) {
+        await db.persistEvent(req.params.eventId as string);
+      } else {
+        await db.persistGameScore(gameId, scores);
+      }
+      return res.json(withEventStatus(req, completedGame));
+    }
+
     completedGame.scores = scores;
     if (historyGame) historyGame.scores = scores;
     if (activeGame?.completed) activeGame.scores = scores;
@@ -384,6 +402,49 @@ router.post('/:eventId/games/:gameId/score', withEventAccess as any, loadEvent a
     // Targeted write: only the scores column on this one game row
     await db.persistGameScore(gameId, scores);
     res.json(withEventStatus(req, completedGame));
+  } catch (err) {
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// POST /events/:eventId/knockout  body: { format: 'FINAL' | 'SEMIFINAL' | 'ELIMINATOR', thirdPlace?: boolean }
+// Move from the league to knockouts and allot the first knockout match(es).
+router.post('/:eventId/knockout', withEventAccess as any, loadEvent as any, rejectKingOfCourts, async (req: any, res: any) => {
+  try {
+    const event = req.event;
+    if (!isOwnerOrModerator(event, req)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const { format, thirdPlace } = req.body || {};
+    const result = schedulingService.startKnockouts(req.params.eventId as string, format, !!thirdPlace);
+    if (!result.success) {
+      return res.status(400).json({ error: result.reason });
+    }
+    await db.persistEvent(req.params.eventId as string);
+    res.status(201).json(withEventStatus(req, {
+      success: true,
+      knockout: event.knockout,
+      games: result.newGames.map(g => ({ id: g.id, courtId: g.courtId, knockoutStage: g.knockoutStage })),
+      cancelledAllotments: result.removedGames.length,
+    }));
+  } catch (err) {
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// DELETE /events/:eventId/knockout — back to the league while no knockout match has started.
+router.delete('/:eventId/knockout', withEventAccess as any, loadEvent as any, rejectKingOfCourts, async (req: any, res: any) => {
+  try {
+    const event = req.event;
+    if (!isOwnerOrModerator(event, req)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const result = schedulingService.cancelKnockouts(req.params.eventId as string);
+    if (!result.success) {
+      return res.status(400).json({ error: result.reason });
+    }
+    await db.persistEvent(req.params.eventId as string);
+    res.json(withEventStatus(req, { success: true }));
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' });
   }

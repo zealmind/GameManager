@@ -1,9 +1,18 @@
 import { Database } from '../storage/Database';
-import { Event, teamKey, type EventTeam } from '../models/Event';
+import { Event, teamKey, type EventTeam, type KnockoutFormat } from '../models/Event';
 import { Game, createGame, FORFEIT_LOSER_POINTS, FORFEIT_WINNER_POINTS, type GameSide } from '../models/Game';
 import { Player } from '../models/Player';
 import { isValidGameScore } from '../utils/scoreValidation';
 import { FixedPartnerForecast } from './FixedPartnerForecast';
+import {
+  KNOCKOUT_FORMATS,
+  KNOCKOUT_TEAMS,
+  allotKnockoutOnCourt,
+  allotReadyKnockouts,
+  dependentStages,
+  leagueStandings,
+  sideTeamId,
+} from './KnockoutService';
 
 export interface ScheduleResult {
   success: boolean;
@@ -13,6 +22,19 @@ export interface ScheduleResult {
   shouldWait?: boolean;
   /** Soft constraint notice when the best available grouping is imperfect */
   warning?: string;
+  /** Knockouts: games allotted automatically as a result of this action. */
+  newGames?: Game[];
+  /** Knockouts: unstarted allotments removed by this action. */
+  removedGames?: Game[];
+}
+
+export interface KnockoutResult {
+  success: boolean;
+  reason?: string;
+  /** Knockout games allotted. */
+  newGames: Game[];
+  /** Allotments (league or knockout) removed. */
+  removedGames: Game[];
 }
 
 interface ScoredAssignment {
@@ -691,6 +713,11 @@ export class SchedulingService {
     if (courtId < 1 || courtId > event.courts) {
       return { success: false, reason: 'Invalid court number', blockingConstraints: [`Court ${courtId} does not exist`] };
     }
+    if (event.knockout) {
+      const { game, reason } = allotKnockoutOnCourt(event, courtId);
+      if (!game) return { success: false, reason, blockingConstraints: [reason || 'No knockout match is ready'], shouldWait: true };
+      return { success: true, game };
+    }
     const alreadyActive = event.games.find(g => !g.completed && g.courtId === courtId);
     if (alreadyActive) {
       if (alreadyActive.started) {
@@ -754,6 +781,9 @@ export class SchedulingService {
     }
     if (courtId < 1 || courtId > event.courts) {
       return { success: false, reason: 'Invalid court number', blockingConstraints: [`Court ${courtId} does not exist`] };
+    }
+    if (event.knockout) {
+      return { success: false, reason: 'Knockouts are in progress — matches are allotted automatically', blockingConstraints: ['Knockouts in progress'] };
     }
 
     const alreadyActive = event.games.find(g => !g.completed && g.courtId === courtId);
@@ -1117,6 +1147,103 @@ export class SchedulingService {
       }
     }
 
-    return { success: true, game };
+    // Knockouts move on by themselves: the next match goes on court as soon as its teams are known.
+    const newGames = game.knockoutStage ? allotReadyKnockouts(event) : [];
+    return { success: true, game, ...(newGames.length ? { newGames } : {}) };
+  }
+
+  /**
+   * Move from the league to knockouts. Teams are seeded by league standings.
+   * Games in progress must finish first; allotments that have not started are cancelled.
+   * The first knockout match(es) are allotted straight away (court 1, then court 2).
+   */
+  startKnockouts(eventId: string, format: KnockoutFormat, thirdPlace: boolean): KnockoutResult {
+    const fail = (reason: string): KnockoutResult => ({ success: false, reason, newGames: [], removedGames: [] });
+    const event = this.db.getEvent(eventId);
+    if (!event) return fail('Event not found');
+    if (!event.isFixedPartnerDoubles()) return fail('Knockouts are only available for fixed partner doubles');
+    if (!event.isStarted()) return fail('Event has not started yet');
+    if (event.isEnded()) return fail('Event has been ended');
+    if (event.knockout) return fail('Knockouts have already started');
+    if (!KNOCKOUT_FORMATS.includes(format)) return fail('Choose Finals, Semi-finals or Eliminator');
+
+    const inPlay = event.games.filter(g => !g.completed && g.started).map(g => g.courtId).sort((a, b) => a - b);
+    if (inPlay.length) {
+      return fail(`Finish the game${inPlay.length > 1 ? 's' : ''} in progress on court ${inPlay.join(', ')} first`);
+    }
+    const standings = leagueStandings(event);
+    const needed = KNOCKOUT_TEAMS[format];
+    if (standings.length < needed) {
+      return fail(`Needs ${needed} ranked teams — only ${standings.length} ${standings.length === 1 ? 'team has' : 'teams have'} played`);
+    }
+
+    const removedGames = event.games.filter(g => !g.completed);
+    for (const g of removedGames) this.releaseGamePlayers(event, g);
+    event.games = event.games.filter(g => g.completed);
+
+    event.knockout = {
+      format,
+      thirdPlace: format === 'SEMIFINAL' && !!thirdPlace,
+      seeds: standings.slice(0, needed).map(s => s.teamId),
+      startedAt: new Date().toISOString(),
+    };
+    return { success: true, newGames: allotReadyKnockouts(event), removedGames };
+  }
+
+  /** Back out of knockouts, allowed only while no knockout match has started. */
+  cancelKnockouts(eventId: string): KnockoutResult {
+    const fail = (reason: string): KnockoutResult => ({ success: false, reason, newGames: [], removedGames: [] });
+    const event = this.db.getEvent(eventId);
+    if (!event) return fail('Event not found');
+    if (!event.knockout) return fail('Knockouts have not started');
+    if (event.isEnded()) return fail('Event has been ended');
+    const played = [...event.games, ...event.gameHistory].some(g => g.knockoutStage && (g.started || g.completed));
+    if (played) return fail('A knockout match has already started');
+
+    const removedGames = event.games.filter(g => !g.completed && g.knockoutStage);
+    for (const g of removedGames) {
+      for (const side of [g.players.team1, g.players.team2]) {
+        const reg = event.getRegistration(side[0]);
+        const status = reg && reg.gamesPlayedCount >= reg.targetGames ? 'AWAY' : 'WAITING';
+        event.setTeamStatus(side[0], status);
+      }
+    }
+    event.games = event.games.filter(g => !removedGames.includes(g));
+    delete event.knockout;
+    return { success: true, newGames: [], removedGames };
+  }
+
+  /**
+   * Edit the score of a completed knockout game. If the winner changes, later matches
+   * that were allotted (not started) are re-allotted with the right team; once a later
+   * match has started the winner can no longer change.
+   */
+  editKnockoutScore(eventId: string, game: Game, scores: [number, number]): ScheduleResult {
+    const event = this.db.getEvent(eventId);
+    if (!event || !game.knockoutStage) return { success: false, reason: 'Game not found' };
+    if (!isValidGameScore(scores[0], scores[1])) {
+      return { success: false, reason: 'Invalid score: one team must reach 11 and win by 2 (11-10 golden point is allowed)' };
+    }
+    const winnerOf = (s: [number, number] | undefined) =>
+      s ? sideTeamId(s[0] > s[1] ? game.players.team1 : game.players.team2) : undefined;
+    const winnerChanges = winnerOf(game.scores) !== winnerOf(scores);
+
+    let removedGames: Game[] = [];
+    if (winnerChanges) {
+      const deps = new Set(dependentStages(game.knockoutStage));
+      const later = [...event.games, ...event.gameHistory].filter(g => g.knockoutStage && deps.has(g.knockoutStage));
+      if (later.some(g => g.started || g.completed)) {
+        return { success: false, reason: 'The next knockout match has already started — the winner can no longer change' };
+      }
+      removedGames = event.games.filter(g => !g.completed && g.knockoutStage && deps.has(g.knockoutStage));
+      for (const g of removedGames) this.releaseGamePlayers(event, g);
+      event.games = event.games.filter(g => !removedGames.includes(g));
+    }
+
+    for (const g of [...event.games, ...event.gameHistory]) {
+      if (g.id === game.id) g.scores = [...scores];
+    }
+    const newGames = winnerChanges ? allotReadyKnockouts(event) : [];
+    return { success: true, game, newGames, removedGames };
   }
 }

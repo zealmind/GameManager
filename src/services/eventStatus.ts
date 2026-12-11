@@ -1,6 +1,7 @@
 import { leaderboardStatus, type Event, type EventTeam } from '../models/Event';
 import type { Game } from '../models/Game';
 import { buildKocSummary } from './KingOfCourtsService';
+import { buildKnockoutSummary } from './KnockoutService';
 
 /** Full event snapshot served by GET /events/:eventId/status. */
 export function buildEventStatus(event: Event): any {
@@ -24,6 +25,7 @@ export function buildEventStatus(event: Event): any {
         scores: active.scores,
         allotmentWarning: active.allotmentWarning || null,
         awaySides: active.awaySides || [],
+        knockoutStage: active.knockoutStage || null,
       } : null
     });
   }
@@ -56,6 +58,7 @@ export function buildEventStatus(event: Event): any {
     totalGamesToPlay: event.totalGamesToPlay,
     teams,
     ...(event.isKingOfCourts() ? { koc: buildKocSummary(event) } : {}),
+    ...(event.isFixedPartnerDoubles() ? { knockout: buildKnockoutSummary(event) } : {}),
     sharedAccess: event.sharedAccess,
     registrations: regs,
     games: event.games,

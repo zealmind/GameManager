@@ -28,9 +28,15 @@ export interface Game {
   awaySides?: GameSide[];
   /** Fixed partner doubles: the side(s) that forfeited. The game counts as played for both teams. */
   forfeit?: GameSide | 'both';
+  /** Fixed partner doubles: knockout match this game belongs to (absent for league games). */
+  knockoutStage?: KnockoutStage;
 }
 
 export type GameSide = 'team1' | 'team2';
+
+/** SF1/SF2 semi-finals, EL eliminator, 3P third-place match, F final. */
+export type KnockoutStage = 'SF1' | 'SF2' | 'EL' | '3P' | 'F';
+export const KNOCKOUT_STAGES: KnockoutStage[] = ['SF1', 'SF2', 'EL', '3P', 'F'];
 
 /** Forfeit scoring: the team that turned up gets 11, an absent team gets 5. */
 export const FORFEIT_WINNER_POINTS = 11;

@@ -3065,11 +3065,20 @@ function renderEventDetail(eventId, status, fromShare = false, silent = false) {
         }
     }
 
-    if (status.isStarted && !status.isEnded && accessMode !== 'moderator') {
-        const endBtn = document.createElement('div');
-        endBtn.style.cssText = 'text-align:center; margin-top:20px; padding-bottom:20px;';
-        endBtn.innerHTML = '<button class="btn btn-danger" id="end-event-btn">End Event</button>';
-        container.appendChild(endBtn);
+    if (status.isStarted && !status.isEnded && accessMode !== 'viewer') {
+        // Knockouts: fixed partner events, any time the organizer decides (once, before ending).
+        const goKnockouts = isFixedPartnerEvent(event) && status.knockout && !status.knockout.active
+            ? '<button class="btn btn-primary" id="go-knockouts-btn">Go Knockouts</button>'
+            : '';
+        const endEvent = accessMode !== 'moderator'
+            ? '<button class="btn btn-danger" id="end-event-btn">End Event</button>'
+            : '';
+        if (goKnockouts || endEvent) {
+            const endBtn = document.createElement('div');
+            endBtn.className = 'event-end-actions';
+            endBtn.innerHTML = `${goKnockouts}${endEvent}`;
+            container.appendChild(endBtn);
+        }
     }
 
     bindEventDetailActions(eventId, event, status);
@@ -3817,6 +3826,9 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
     const nickMap = buildNickNameMap(status.players);
     const courtSideLabels = getCourtSideLabels(status);
     const kocMode = isKocEvent(status);
+    const knockoutMode = isKnockoutActive(status);
+    // Knockouts allot themselves; a free court only offers the next ready match.
+    const nextKnockout = knockoutMode ? readyKnockoutMatches(status)[0] : null;
     let courtsHtml = kocMode ? renderKocField(status) + renderKocLiveSettings(event, status) : '';
     (kocMode ? [] : status.courts).forEach(court => {
         const deadlockError = deadlockCourtErrors.get(court.courtId);
@@ -3839,13 +3851,17 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
             <div class="court-row">
                 <div class="court-header">Court ${court.courtId}</div>
                 ${isPlaying ? `<div class="court-game-number">Game #${court.game.gameNumber}</div>` : ''}
+                ${hasGame && court.game.knockoutStage ? `<span class="court-state-pill ko-stage-pill">${escapeHtml(KNOCKOUT_STAGE_LABELS[court.game.knockoutStage] || 'Knockout')}</span>` : ''}
                 <div class="court-status">
                     ${isPlaying ? '<span class="court-state-pill court-state-playing">In Progress</span>' : ''}
                     ${isAllotted ? '<span class="court-state-pill court-state-allotted">Allotted</span>' : ''}
                     ${!hasGame ? `<span class="court-state-pill court-state-available">${allotPending ? '<span class="btn-spinner btn-spinner--dark"></span> Allotting…' : 'Available'}</span>` : ''}
-                    ${!hasGame && !deadlockError && !allotPending ? `
+                    ${!hasGame && !deadlockError && !allotPending && !knockoutMode ? `
                         <button class="btn btn-primary btn-sm manual-allot-btn" data-court-id="${court.courtId}">Manual Allot</button>
                         <button class="btn btn-primary btn-sm allot-btn" data-court-id="${court.courtId}">Auto Allot</button>
+                    ` : ''}
+                    ${!hasGame && !allotPending && nextKnockout ? `
+                        <button class="btn btn-primary btn-sm allot-btn" data-court-id="${court.courtId}">Allot ${escapeHtml(KNOCKOUT_STAGE_LABELS[nextKnockout.stage])}</button>
                     ` : ''}
                 </div>
             </div>
@@ -4017,6 +4033,7 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
     return `
         ${!status.isEnded && !fromShare ? `
         <div class="event-tab-panel" data-tab-panel="field">
+            ${renderKnockoutCard(status, { manage: accessMode !== 'viewer' })}
             <div class="card game-field-card">
                 <div class="game-field">
                     ${courtsHtml}
@@ -4026,7 +4043,9 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
         ` : ''}
 
         <div class="event-tab-panel" data-tab-panel="leaderboard">
+            ${renderKnockoutCard(status)}
             <div class="card">
+                ${knockoutMode ? '<div class="card-title" style="font-size:16px; margin-bottom:8px;">League standings</div>' : ''}
                 <div id="leaderboard-list">
                     ${kocMode ? renderKocLeaderboard(status) : renderLeaderboard(status, completedGames)}
                 </div>
@@ -4094,7 +4113,7 @@ function renderGamePhase(event, status, activeGames, completedGames, fromShare =
                             <div class="game-teams">
                                 <div class="game-team">${courtSideLabels.sideA}: ${fixed ? getTeamGamePlayerDisplayName(g.players.team1, status, nickNameMap) : g.players.team1.map(id => getGamePlayerDisplayName(id, status, nickNameMap)).join(', ')}</div>
                                 <div class="game-team">${courtSideLabels.sideB}: ${fixed ? getTeamGamePlayerDisplayName(g.players.team2, status, nickNameMap) : g.players.team2.map(id => getGamePlayerDisplayName(id, status, nickNameMap)).join(', ')}</div>
-                                <div class="game-status status-completed">Game #${g.gameNumber}</div>
+                                <div class="game-status status-completed">Game #${g.gameNumber}${g.knockoutStage ? ` · <span class="ko-stage-inline">${escapeHtml(KNOCKOUT_STAGE_LABELS[g.knockoutStage] || 'Knockout')}</span>` : ''}</div>
                                 <div class="game-meta">
                                     court ${g.courtId} | ${g.startedAt ? `Start: ${new Date(g.startedAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}` : ''}
                                     ${g.completedAt ? ` | End: ${new Date(g.completedAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}` : ''}
@@ -4752,17 +4771,24 @@ function computeLeaderboardStats(status, completedGames) {
         const teams = getEventTeams(status);
         const stats = {};
         for (const team of teams) {
-            stats[team.id] = { wins: 0, scoreDiff: 0 };
+            stats[team.id] = { wins: 0, scoreDiff: 0, pointsFor: 0, played: 0 };
         }
 
+        // League standings only: knockout games are shown in the knockout bracket.
+        // Same order the server seeds knockouts with: wins, point difference, points scored.
         for (const g of (completedGames || [])) {
-            if (!g.scores || g.scores.length < 2) continue;
+            if (!g.scores || g.scores.length < 2 || g.knockoutStage) continue;
             const t1 = teamKeyFromPlayerIds(g.players.team1 || []);
             const t2 = teamKeyFromPlayerIds(g.players.team2 || []);
+            if (stats[t1]) stats[t1].played++;
+            if (stats[t2]) stats[t2].played++;
             if (g.forfeit === 'both') {
                 // Both teams absent: both lose 5-11.
-                if (stats[t1]) stats[t1].scoreDiff -= 6;
-                if (stats[t2]) stats[t2].scoreDiff -= 6;
+                for (const t of [t1, t2]) {
+                    if (!stats[t]) continue;
+                    stats[t].scoreDiff -= 6;
+                    stats[t].pointsFor += 5;
+                }
                 continue;
             }
             const [score1, score2] = g.scores;
@@ -4771,20 +4797,23 @@ function computeLeaderboardStats(status, completedGames) {
             if (stats[t1]) {
                 if (team1Won) stats[t1].wins++;
                 stats[t1].scoreDiff += (score1 - score2);
+                stats[t1].pointsFor += score1;
             }
             if (stats[t2]) {
                 if (team2Won) stats[t2].wins++;
                 stats[t2].scoreDiff += (score2 - score1);
+                stats[t2].pointsFor += score2;
             }
         }
 
-        const sorted = teams.filter(t => (t.gamesPlayed || 0) > 0).sort((a, b) => {
+        const sorted = teams.filter(t => (stats[t.id]?.played || 0) > 0).sort((a, b) => {
             const wa = stats[a.id]?.wins || 0;
             const wb = stats[b.id]?.wins || 0;
             if (wb !== wa) return wb - wa;
             const da = stats[a.id]?.scoreDiff || 0;
             const db = stats[b.id]?.scoreDiff || 0;
-            return db - da;
+            if (db !== da) return db - da;
+            return (stats[b.id]?.pointsFor || 0) - (stats[a.id]?.pointsFor || 0);
         });
 
         return { stats, sorted, isTeam: true };
@@ -4949,7 +4978,7 @@ function renderLeaderboardRow(entry, idx, stats, nickNameMap, playerStatusMap, s
         ? getTeamListDisplayName(entry, status, nickNameMap, true)
         : getPlayerDisplayName(entry, nickNameMap, true, playerStatusMap);
     const meta = isTeam
-        ? `Games: ${entry.gamesPlayed || 0}`
+        ? `Games: ${s.played ?? entry.gamesPlayed ?? 0}`
         : `Games: ${entry.gamesPlayed} | ${getRelatedPlayersLabel(status)}: ${(entry.partnerIds || []).map(pid => getPlayerNickName(pid, nickNameMap)).filter(n => n).join(', ') || 'None'}`;
     return `
         <div class="leaderboard-row">
@@ -4962,6 +4991,220 @@ function renderLeaderboardRow(entry, idx, stats, nickNameMap, playerStatusMap, s
             <div class="leaderboard-stat">${diffStr} <span class="text-muted">diff</span></div>
         </div>
     `;
+}
+
+// ── Knockouts (fixed partner doubles) ──
+
+const KNOCKOUT_STAGE_LABELS = {
+    SF1: 'Semi-final 1',
+    SF2: 'Semi-final 2',
+    EL: 'Eliminator',
+    '3P': '3rd place',
+    F: 'Final',
+};
+
+const KNOCKOUT_OPTIONS = [
+    { format: 'FINAL', title: 'Finals', teams: 2, desc: 'The top 2 teams play the final.' },
+    { format: 'SEMIFINAL', title: 'Semi-finals', teams: 4, desc: 'The top 4 play semi-finals (1st v 4th, 2nd v 3rd). The winners play the final.' },
+    { format: 'ELIMINATOR', title: 'Eliminator', teams: 3, desc: '2nd and 3rd play the eliminator. The winner plays 1st in the final.' },
+];
+
+function isKnockoutActive(status) {
+    return !!status?.knockout?.active;
+}
+
+function knockoutTeamName(status, teamId, nickMap) {
+    if (!teamId) return '';
+    const team = getEventTeams(status).find(t => t.id === teamId);
+    return team ? formatTeamNames(team, status, nickMap, true) : teamId.slice(0, 8);
+}
+
+/** Placeholder for a team that is not known yet. */
+function knockoutPendingLabel(ko, stage, slot) {
+    if (stage === 'F' && ko.format === 'SEMIFINAL') return slot === 1 ? 'Winner of Semi-final 1' : 'Winner of Semi-final 2';
+    if (stage === '3P') return slot === 1 ? 'Loser of Semi-final 1' : 'Loser of Semi-final 2';
+    if (stage === 'F' && ko.format === 'ELIMINATOR') return 'Winner of Eliminator';
+    return 'To be decided';
+}
+
+/** Matches that can go on court now, in the order the server allots them. */
+function readyKnockoutMatches(status) {
+    const ko = status.knockout;
+    if (!ko?.active || ko.pending) return [];
+    const order = (status.numCourts || 1) >= 2 ? ['SF1', 'SF2', 'EL', 'F', '3P'] : ['SF1', 'SF2', 'EL', '3P', 'F'];
+    return (ko.matches || [])
+        .filter(m => m.team1 && m.team2 && !m.gameId)
+        .sort((a, b) => order.indexOf(a.stage) - order.indexOf(b.stage));
+}
+
+function renderKnockoutCard(status, { manage = false } = {}) {
+    const ko = status.knockout;
+    if (!ko?.active) return '';
+    const nickMap = buildNickNameMap(status.players || []);
+    const name = id => escapeHtml(knockoutTeamName(status, id, nickMap));
+    const formatTitle = (KNOCKOUT_OPTIONS.find(o => o.format === ko.format)?.title || 'Knockouts')
+        + (ko.format === 'SEMIFINAL' && ko.thirdPlace ? ' + 3rd place' : '');
+    const seedOf = id => {
+        const i = (ko.seeds || []).indexOf(id);
+        return i >= 0 ? `<span class="ko-seed" title="League rank">${i + 1}</span>` : '';
+    };
+
+    const matchHtml = (ko.matches || []).map(m => {
+        const state = m.completed ? 'is-done' : m.started ? 'is-live' : m.gameId ? 'is-allotted' : 'is-pending';
+        const where = m.completed
+            ? `Court ${m.courtId} · Done`
+            : m.started
+                ? `Court ${m.courtId} · In progress`
+                : m.gameId
+                    ? `Court ${m.courtId} · Allotted`
+                    : (m.team1 && m.team2 ? 'Ready — waiting for a court' : 'Waiting for earlier match');
+        const side = (slot) => {
+            const teamId = slot === 1 ? m.team1 : m.team2;
+            const score = m.scores && (m.started || m.completed) ? m.scores[slot - 1] : null;
+            const won = m.winner && teamId === m.winner;
+            const lost = m.loser && teamId === m.loser;
+            return `
+                <div class="ko-team${won ? ' is-winner' : ''}${lost ? ' is-loser' : ''}">
+                    <span class="ko-team-name">${teamId ? `${seedOf(teamId)}${name(teamId)}` : `<span class="text-muted">${escapeHtml(knockoutPendingLabel(ko, m.stage, slot))}</span>`}</span>
+                    ${score !== null && score !== undefined ? `<span class="ko-score">${score}</span>` : ''}
+                </div>`;
+        };
+        return `
+            <div class="ko-match ${state}">
+                <div class="ko-match-head">
+                    <span class="ko-stage">${escapeHtml(m.label)}</span>
+                    <span class="ko-where">${where}</span>
+                </div>
+                ${side(1)}
+                ${side(2)}
+            </div>`;
+    }).join('');
+
+    const p = ko.placements || { third: [] };
+    const podium = ko.complete ? `
+        <div class="ko-podium">
+            ${p.first ? `<div class="ko-place">${getMedalSvg('gold')}<span>${name(p.first)}</span></div>` : ''}
+            ${p.second ? `<div class="ko-place">${getMedalSvg('silver')}<span>${name(p.second)}</span></div>` : ''}
+            ${(p.third || []).map(t => `<div class="ko-place">${getMedalSvg('bronze')}<span>${name(t)}</span></div>`).join('')}
+        </div>` : '';
+
+    return `
+        <div class="card ko-card">
+            <div class="ko-card-head">
+                <div class="card-title" style="font-size:16px;">Knockouts · ${escapeHtml(formatTitle)}</div>
+                ${manage && ko.canCancel && !status.isEnded ? '<button type="button" class="btn btn-secondary btn-sm" id="cancel-knockouts-btn">Back to League</button>' : ''}
+            </div>
+            ${podium}
+            ${ko.complete && manage && !status.isEnded ? '<div class="text-muted ko-note">Knockouts complete — end the event when you are ready.</div>' : ''}
+            <div class="ko-bracket">${matchHtml}</div>
+        </div>`;
+}
+
+function openKnockoutModal(eventId, status) {
+    const ranked = status.knockout?.ranked || [];
+    const nickMap = buildNickNameMap(status.players || []);
+    const name = i => escapeHtml(knockoutTeamName(status, ranked[i], nickMap));
+    const twoCourts = (status.numCourts || 1) >= 2;
+    const inPlay = (status.courts || []).filter(c => c.game && c.game.started).map(c => c.courtId);
+    const allotted = (status.courts || []).filter(c => c.game && !c.game.started).length;
+
+    const preview = (format) => {
+        if (format === 'FINAL') {
+            return `<li><b>Final</b> · Court 1: ${name(0)} v ${name(1)}</li>`;
+        }
+        if (format === 'SEMIFINAL') {
+            return `
+                <li><b>Semi-final 1</b> · Court 1: ${name(0)} v ${name(3)}</li>
+                <li><b>Semi-final 2</b> · ${twoCourts ? 'Court 2' : 'Court 1, after Semi-final 1'}: ${name(1)} v ${name(2)}</li>
+                <li><b>Final</b>: the two winners</li>`;
+        }
+        return `
+            <li><b>Eliminator</b> · Court 1: ${name(1)} v ${name(2)}</li>
+            <li><b>Final</b>: ${name(0)} v the eliminator winner</li>`;
+    };
+
+    const optionsHtml = KNOCKOUT_OPTIONS.map(o => {
+        const enough = ranked.length >= o.teams;
+        return `
+            <div class="ko-option${enough ? '' : ' is-disabled'}">
+                <label class="ko-option-main">
+                    <input type="radio" name="ko-format" value="${o.format}" ${enough ? '' : 'disabled'}>
+                    <div class="ko-option-body">
+                        <div class="ko-option-title">${o.title}</div>
+                        <div class="text-muted">${o.desc}</div>
+                        ${enough
+                            ? `<ul class="ko-preview">${preview(o.format)}</ul>`
+                            : `<div class="text-muted">Needs ${o.teams} ranked teams (${ranked.length} so far).</div>`}
+                    </div>
+                </label>
+                ${o.format === 'SEMIFINAL' && enough ? `
+                    <label class="ko-third-place">
+                        <input type="checkbox" id="ko-third-place"> Also play a 3rd place match (semi-final losers${twoCourts ? ', on court 2 alongside the final' : ', before the final'})
+                    </label>` : ''}
+            </div>`;
+    }).join('');
+
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay active';
+    overlay.innerHTML = `
+        <div class="modal">
+            <div class="modal-header">
+                <div class="modal-title">Go Knockouts</div>
+                <button class="modal-close">&times;</button>
+            </div>
+            <div class="ko-modal-body">
+                <div class="text-muted">Teams are seeded by the current league standings. League games stop once knockouts start.</div>
+                ${optionsHtml}
+                ${inPlay.length
+                    ? `<div class="manual-allot-error">Finish the game${inPlay.length > 1 ? 's' : ''} in progress on court ${inPlay.join(', ')} first.</div>`
+                    : allotted ? `<div class="court-allot-warning">${allotted} allotted game${allotted > 1 ? 's have' : ' has'} not started and will be cancelled.</div>` : ''}
+                <button type="button" class="btn btn-primary" id="confirm-knockouts" disabled>Start Knockouts</button>
+                <button type="button" class="btn btn-secondary mt-1" id="cancel-knockouts-modal">Cancel</button>
+            </div>
+        </div>`;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    overlay.querySelector('.modal-close').addEventListener('click', close);
+    overlay.querySelector('#cancel-knockouts-modal').addEventListener('click', close);
+    closeOnBackdropClick(overlay, close);
+
+    const confirmBtn = overlay.querySelector('#confirm-knockouts');
+    const radios = overlay.querySelectorAll('input[name="ko-format"]');
+    const syncSelection = () => {
+        const checked = overlay.querySelector('input[name="ko-format"]:checked');
+        confirmBtn.disabled = !checked || inPlay.length > 0;
+        overlay.querySelectorAll('.ko-option').forEach(opt => opt.classList.toggle('is-selected', !!checked && opt.contains(checked)));
+    };
+    radios.forEach(radio => radio.addEventListener('change', syncSelection));
+    // Ticking the 3rd place match implies semi-finals.
+    overlay.querySelector('#ko-third-place')?.addEventListener('change', e => {
+        if (!e.target.checked) return;
+        const semi = overlay.querySelector('input[name="ko-format"][value="SEMIFINAL"]');
+        if (semi) semi.checked = true;
+        syncSelection();
+    });
+
+    confirmBtn.addEventListener('click', () => {
+        const format = overlay.querySelector('input[name="ko-format"]:checked')?.value;
+        if (!format) return;
+        const thirdPlace = format === 'SEMIFINAL' && !!overlay.querySelector('#ko-third-place')?.checked;
+        const title = KNOCKOUT_OPTIONS.find(o => o.format === format).title;
+        close();
+        showToast(`Starting ${title}…`);
+        runEventMutation(eventId, {
+            request: () => api(mutationUrl(`/events/${eventId}/knockout`), {
+                method: 'POST',
+                body: JSON.stringify({ format, thirdPlace }),
+            }),
+            onSuccess: res => {
+                deadlockCourtErrors.clear();
+                allotmentCourtWarnings.clear();
+                const courts = (res.games || []).map(g => g.courtId).sort((a, b) => a - b);
+                showToast(`${title} started — allotted on court ${courts.join(' and ')}`);
+            },
+            onError: err => showToast(err.message),
+        });
+    });
 }
 
 function renderLeaderboard(status, completedGames) {
@@ -5101,7 +5344,7 @@ function buildGameStatsSheetRows(status, completedGames) {
             ? (g.winnerTeam ? `Team ${g.winnerTeam} (round ${g.roundNumber || '?'})` : '')
             : g.forfeit === 'both'
                 ? 'Forfeit — both absent (5-11 each)'
-                : `${g.scores?.[0] || 0}-${g.scores?.[1] || 0}${g.forfeit ? ' (forfeit)' : ''}`;
+                : `${g.scores?.[0] || 0}-${g.scores?.[1] || 0}${g.forfeit ? ' (forfeit)' : ''}${g.knockoutStage ? ` (${KNOCKOUT_STAGE_LABELS[g.knockoutStage] || 'Knockout'})` : ''}`;
         const start = g.startedAt ? new Date(g.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
         const end = g.completedAt ? new Date(g.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
         const duration = (g.startedAt && g.completedAt)
@@ -5409,6 +5652,23 @@ function bindEventDetailActions(eventId, event, status) {
             });
         });
     } else {
+        document.getElementById('go-knockouts-btn')?.addEventListener('click', () => {
+            openKnockoutModal(eventId, status);
+        });
+
+        document.getElementById('cancel-knockouts-btn')?.addEventListener('click', () => {
+            if (!confirm('Go back to the league? The knockout allotments are cancelled and league allotment resumes.')) return;
+            showToast('Back to the league');
+            runEventMutation(eventId, {
+                request: () => api(mutationUrl(`/events/${eventId}/knockout`), { method: 'DELETE' }),
+                onSuccess: () => {
+                    deadlockCourtErrors.clear();
+                    allotmentCourtWarnings.clear();
+                },
+                onError: err => showToast(err.message),
+            });
+        });
+
         if (!isModerator) {
             const endEventBtn = document.getElementById('end-event-btn');
             if (endEventBtn) {
@@ -5585,12 +5845,22 @@ function bindEventDetailActions(eventId, event, status) {
                 }
                 showToast('Game ended!');
                 runEventMutation(eventId, {
-                    apply: draft => freeDraftCourt(draft, courtId, { endedScores: [score1, score2] }),
+                    apply: draft => {
+                        freeDraftCourt(draft, courtId, { endedScores: [score1, score2] });
+                        // The server allots the next knockout match itself; don't offer it meanwhile.
+                        if (draft.knockout?.active) draft.knockout.pending = true;
+                    },
                     request: () => api(mutationUrl(`/events/${eventId}/games/${gameId}/end`), {
                         method: 'POST',
                         body: JSON.stringify({ score_team1: score1, score_team2: score2 })
                     }),
-                    onSuccess: () => localGameScores.delete(gameId),
+                    onSuccess: res => {
+                        localGameScores.delete(gameId);
+                        for (const g of (res?.newGames || [])) {
+                            deadlockCourtErrors.delete(String(g.courtId));
+                            showToast(`${KNOCKOUT_STAGE_LABELS[g.knockoutStage] || 'Next match'} allotted on court ${g.courtId}`);
+                        }
+                    },
                     onError: err => showToast(`Court ${courtId}: ${err.message}`),
                 });
             });

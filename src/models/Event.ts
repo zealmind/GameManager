@@ -46,6 +46,23 @@ export interface LeaderboardReview {
 
 export type LeaderboardStatus = 'NOT_ENDED' | 'PENDING' | 'APPROVED' | 'REJECTED';
 
+/**
+ * Knockouts after the qualification (league) games, fixed partner doubles only.
+ *  - FINAL:      seed 1 v seed 2.
+ *  - SEMIFINAL:  1 v 4 and 2 v 3; winners play the final, losers optionally play for 3rd place.
+ *  - ELIMINATOR: 2 v 3; the winner plays seed 1 in the final.
+ */
+export type KnockoutFormat = 'FINAL' | 'SEMIFINAL' | 'ELIMINATOR';
+
+export interface KnockoutState {
+  format: KnockoutFormat;
+  /** Semi-finals only: the semi-final losers play for 3rd place. */
+  thirdPlace: boolean;
+  /** Qualified team ids, best league rank first. */
+  seeds: string[];
+  startedAt: string; // ISO timestamp
+}
+
 /** No review yet on an ended event means it is waiting for a super user. */
 export function leaderboardStatus(event: { isEnded(): boolean; leaderboardReview?: LeaderboardReview }): LeaderboardStatus {
   if (!event.isEnded()) return 'NOT_ENDED';
@@ -79,6 +96,8 @@ export class Event {
   sharedAccess: Array<{ token: string; permission: 'viewer' | 'moderator'; invitedBy: string; createdAt: string }>;
   /** King of the Courts ladder state (only for KING_OF_COURTS events). */
   koc?: KocState;
+  /** Knockout stage (fixed partner doubles), set once the organizer moves on from the league. */
+  knockout?: KnockoutState;
 
   constructor(name: string, totalGamesToPlay: number, numCourts: number, format: EventFormat = 'ROTATING_DOUBLES') {
     this.id = randomUUID();

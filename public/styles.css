@@ -1122,6 +1122,154 @@ a.nav-btn {
     flex-shrink: 0;
 }
 
+/* ── Knockouts ── */
+.event-end-actions {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 20px;
+    padding-bottom: 20px;
+}
+
+.ko-stage-pill {
+    background: #eff6ff;
+    color: var(--primary-dark);
+    border: 1px solid #bfdbfe;
+}
+
+.ko-stage-inline {
+    color: var(--primary-dark);
+    font-weight: 600;
+}
+
+.ko-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.ko-note {
+    font-size: 13px;
+    margin-bottom: 10px;
+}
+
+.ko-bracket {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px;
+}
+
+.ko-match {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 10px;
+    background: var(--card-bg);
+    min-width: 0;
+}
+.ko-match.is-live { border-color: var(--success); }
+.ko-match.is-allotted { border-color: #fde68a; background: #fffbeb; }
+.ko-match.is-pending { border-style: dashed; }
+
+.ko-match-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    margin-bottom: 6px;
+}
+.ko-stage {
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--primary-dark);
+}
+.ko-where { color: var(--text-secondary); text-align: right; }
+
+.ko-team {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 3px 0;
+    font-size: 14px;
+}
+.ko-team + .ko-team { border-top: 1px solid var(--border); }
+.ko-team-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.ko-team.is-winner { font-weight: 700; }
+.ko-team.is-loser { color: var(--text-secondary); }
+.ko-score { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+.ko-seed {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    margin-right: 6px;
+    border-radius: 999px;
+    background: var(--bg);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.ko-podium {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    margin-bottom: 12px;
+}
+.ko-place {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+}
+
+.ko-modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.ko-option {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+}
+.ko-option.is-selected { border-color: var(--primary); background: #eff6ff; }
+.ko-option.is-disabled { opacity: 0.55; }
+.ko-option-main {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    cursor: pointer;
+    font-weight: normal;
+}
+.ko-option.is-disabled .ko-option-main { cursor: not-allowed; }
+.ko-option-main input { margin-top: 3px; }
+.ko-option-title { font-weight: 700; margin-bottom: 2px; }
+.ko-option-body { min-width: 0; font-size: 13px; }
+.ko-preview {
+    margin: 6px 0 0;
+    padding-left: 18px;
+}
+.ko-preview li { margin: 2px 0; }
+.ko-third-place {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 8px 0 0 26px;
+    font-size: 13px;
+    font-weight: normal;
+    cursor: pointer;
+}
+
 /* Pickleball court — softened sample colors */
 .court-match {
     position: relative;

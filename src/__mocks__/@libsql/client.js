@@ -185,6 +185,7 @@ class MockClient {
         city: args[10] ?? null,
         source: args[11] ?? null,
         leaderboard_review: args[12] ?? null,
+        knockout_state: args[13] ?? null,
       };
       const idx = this.data.events.findIndex(i => i.id === row.id);
       if (idx >= 0) this.data.events[idx] = row;

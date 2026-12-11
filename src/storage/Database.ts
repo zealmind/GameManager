@@ -2,7 +2,7 @@ import { createClient } from "@libsql/client";
 import { Player } from '../models/Player';
 import { Event, teamKey, type EventFormat } from '../models/Event';
 import type { EventPlayerRegistration } from '../models/EventPlayerRegistration';
-import type { Game } from '../models/Game';
+import { KNOCKOUT_STAGES, type Game } from '../models/Game';
 import crypto from 'node:crypto';
 import { SignupStore } from './SignupStore';
 import { PlayerProfileStore } from './PlayerProfileStore';
@@ -134,6 +134,7 @@ export class Database {
       'ALTER TABLE games ADD COLUMN round_number INTEGER',
       'ALTER TABLE games ADD COLUMN winner_team INTEGER',
       'ALTER TABLE games ADD COLUMN forfeit TEXT',
+      'ALTER TABLE events ADD COLUMN knockout_state TEXT',
     ];
     for (const sql of stmts) {
       try {
@@ -418,6 +419,7 @@ export class Database {
           ...g.players,
           ...(g.allotmentWarning ? { allotmentWarning: g.allotmentWarning } : {}),
           ...(g.awaySides?.length ? { awaySides: g.awaySides } : {}),
+          ...(g.knockoutStage ? { knockoutStage: g.knockoutStage } : {}),
         }),
         g.scores != null ? JSON.stringify(g.scores) : null,
         g.createdAt instanceof Date ? g.createdAt.toISOString() : g.createdAt,
@@ -458,6 +460,7 @@ export class Database {
   async persistGameState(game: Game, inHistory: boolean): Promise<void> {
     await this.client.execute(
       `UPDATE games SET
+        gameNumber  = ?,
         scores      = ?,
         completed   = ?,
         started     = ?,
@@ -466,6 +469,7 @@ export class Database {
         in_history  = ?
        WHERE id = ?`,
       [
+        game.gameNumber ?? 0,
         game.scores != null ? JSON.stringify(game.scores) : null,
         game.completed ? 1 : 0,
         game.started ? 1 : 0,
@@ -517,9 +521,10 @@ export class Database {
     }
 
     stmts.push({
-      sql: `INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city, source, leaderboard_review)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sql: `INSERT INTO events (id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city, source, leaderboard_review, knockout_state)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
+              knockout_state = excluded.knockout_state,
               name = excluded.name,
               city = excluded.city,
               source = excluded.source,
@@ -546,6 +551,7 @@ export class Database {
         event.city ?? null,
         event.source ?? null,
         event.leaderboardReview ? JSON.stringify(event.leaderboardReview) : null,
+        event.knockout ? JSON.stringify(event.knockout) : null,
       ],
     });
 
@@ -642,7 +648,7 @@ export class Database {
       if (duprFixes.length > 0) await this.batch(duprFixes.map(p => this.playerUpsertStmt(p)));
 
       const eventRows = await this.client.execute(
-        'SELECT id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city, source, leaderboard_review FROM events'
+        'SELECT id, name, courts, totalGamesToPlay, startedAt, endedAt, owner_id, format, createdAt, koc_state, city, source, leaderboard_review, knockout_state FROM events'
       );
       const regRows = await this.client.execute(
         'SELECT eventId, playerId, gamesPlayedCount, status, targetGames, partners, priority, nick_name, fixed_partner_id, consecutive_games_played FROM registrations'
@@ -693,6 +699,7 @@ export class Database {
         const forfeit = row.forfeit === 'team1' || row.forfeit === 'team2' || row.forfeit === 'both'
           ? row.forfeit
           : undefined;
+        const knockoutStage = KNOCKOUT_STAGES.includes(playersRaw?.knockoutStage) ? playersRaw.knockoutStage : undefined;
         const scores = row.scores == null
           ? undefined
           : (typeof row.scores === 'string' ? JSON.parse(row.scores) : row.scores);
@@ -715,6 +722,7 @@ export class Database {
             : {}),
           ...(awaySides.length ? { awaySides } : {}),
           ...(forfeit ? { forfeit } : {}),
+          ...(knockoutStage ? { knockoutStage } : {}),
         };
         const bucket = gamesByEvent.get(game.eventId) || { active: [], history: [] };
         if (row.in_history) bucket.history.push(game);
@@ -762,6 +770,21 @@ export class Database {
             event.koc = { ...event.getKocState(), ...parsed };
           } catch {
             // keep default ladder state
+          }
+        }
+        if (row.knockout_state) {
+          try {
+            const ko = JSON.parse(row.knockout_state as string);
+            if (['FINAL', 'SEMIFINAL', 'ELIMINATOR'].includes(ko?.format) && Array.isArray(ko.seeds)) {
+              event.knockout = {
+                format: ko.format,
+                thirdPlace: !!ko.thirdPlace,
+                seeds: ko.seeds.filter((s: unknown) => typeof s === 'string'),
+                startedAt: String(ko.startedAt || ''),
+              };
+            }
+          } catch {
+            // unreadable → no knockouts
           }
         }
 
